@@ -130,6 +130,7 @@ fun MangaLibraryRail(
                 query = query,
                 onQueryChange = { viewModel.query.value = it },
                 sourcesAvailable = sourcesAvailable,
+                onSubmit = viewModel::submitSourceSearch,
                 onClose = { onSearchActiveChange(false) },
                 // The mode switch stays at the head of the row while searching: the
                 // old header replaced the whole rail, which took the selector with it
@@ -334,88 +335,25 @@ private fun MangaSearchHeader(
     query: String,
     onQueryChange: (String) -> Unit,
     sourcesAvailable: Boolean,
+    onSubmit: () -> Unit,
     onClose: () -> Unit,
     leading: (@Composable () -> Unit)? = null,
 ) {
-    // Same adaptive contract as the Books/Documents rail (LibrarySearchRail):
-    // wide window puts switch and field on one line; on phones the field takes
-    // the full row with the switch folded to the row beneath. The scope
-    // selector is a dropdown on the field's leading search icon — the old chip
-    // row was the same second row that hid the books scopes on phones.
-    androidx.compose.foundation.layout.BoxWithConstraints(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        val scopeOptions = if (sourcesAvailable) listOf("In library", "All sources") else listOf("In library")
-        val scopeIndex = if (scope == MangaSearchScope.SOURCES && sourcesAvailable) 1 else 0
-        if (maxWidth >= 600.dp) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = FolioTokens.space3, vertical = FolioTokens.space1),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (leading != null) {
-                        leading()
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    // One field for both scopes: the typed text survives scope
-                    // switches; the pill matches the switch beside it.
-                    com.folio.reader.ui.library.FolioSearchField(
-                        query = query,
-                        onQueryChange = onQueryChange,
-                        placeholder = if (scope == MangaSearchScope.LIBRARY) "Search your library" else "Search all sources",
-                        modifier = Modifier.weight(1f),
-                        scopeOptions = scopeOptions,
-                        scopeSelected = scopeIndex,
-                        onScopeSelect = { index ->
-                            onScopeChange(if (index == 1) MangaSearchScope.SOURCES else MangaSearchScope.LIBRARY)
-                        },
-                    )
-                    // 36dp, not IconButton's 48dp minimum: the rail's row must match the
-                    // field beside it (see LibrarySearchRail's SearchCloseIcon).
-                    IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
-                    }
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = FolioTokens.space1),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = FolioTokens.space3),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    com.folio.reader.ui.library.FolioSearchField(
-                        query = query,
-                        onQueryChange = onQueryChange,
-                        placeholder = if (scope == MangaSearchScope.LIBRARY) "Search your library" else "Search all sources",
-                        modifier = Modifier.weight(1f),
-                        scopeOptions = scopeOptions,
-                        scopeSelected = scopeIndex,
-                        onScopeSelect = { index ->
-                            onScopeChange(if (index == 1) MangaSearchScope.SOURCES else MangaSearchScope.LIBRARY)
-                        },
-                    )
-                    // 36dp to match the field beside it; the 48dp default made the row
-                    // taller than the field it closes.
-                    IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
-                    }
-                }
-                if (leading != null) {
-                    androidx.compose.foundation.lazy.LazyRow(
-                        contentPadding = PaddingValues(horizontal = FolioTokens.space3),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        item(key = "switch") { leading() }
-                    }
-                }
-            }
-        }
-    }
+    val scopeOptions = if (sourcesAvailable) listOf("In library", "All sources") else listOf("In library")
+    val scopeIndex = if (scope == MangaSearchScope.SOURCES && sourcesAvailable) 1 else 0
+    com.folio.reader.ui.library.LibrarySearchRail(
+        switch = leading,
+        query = query,
+        onQueryChange = onQueryChange,
+        placeholder = if (scope == MangaSearchScope.LIBRARY) "Search your library" else "Enter a title, then search",
+        onClose = onClose,
+        scopeOptions = scopeOptions,
+        scopeSelected = scopeIndex,
+        // The library host supplies the category/filter description below this rail.
+        scopeSummary = null,
+        onScopeSelect = { index ->
+            onScopeChange(if (index == 1) MangaSearchScope.SOURCES else MangaSearchScope.LIBRARY)
+        },
+        onSubmit = onSubmit.takeIf { scope == MangaSearchScope.SOURCES },
+    )
 }

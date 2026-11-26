@@ -1,6 +1,7 @@
 package com.folio.reader.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
@@ -698,7 +699,14 @@ fun FolioTopBar(
                     )
                 }
             }
-            actions()
+            Row(
+                Modifier.animateContentSize(
+                    animationSpec = rememberMotionAnimation(MotionKey.SheetEnter),
+                    alignment = Alignment.CenterEnd,
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                content = actions,
+            )
         }
         if (rail != null) {
             // Folds up *under* the bar: the height shrinks while the content stays

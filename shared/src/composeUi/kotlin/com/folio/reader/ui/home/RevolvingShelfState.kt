@@ -5,6 +5,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.folio.reader.ui.theme.MotionSpec
@@ -19,8 +20,12 @@ import kotlin.math.sin
 
 internal fun ReadingNowItem.shelfKey(): String = "${kind.name}:$id"
 
-internal fun revolvingShelfItems(items: List<ReadingNowItem>): List<ReadingNowItem> =
-    items.distinctBy { it.shelfKey() }.take(3)
+internal fun revolvingShelfItems(items: List<ReadingNowItem>, selectedKey: String? = null): List<ReadingNowItem> {
+    val distinct = items.distinctBy { it.shelfKey() }
+    val visible = distinct.take(3)
+    val selected = distinct.firstOrNull { it.shelfKey() == selectedKey }
+    return if (selected != null && selected !in visible) visible.take(2) + selected else visible
+}
 
 internal fun shelfIndex(position: Float, count: Int): Int {
     if (count <= 1 || !position.isFinite()) return 0
@@ -75,6 +80,9 @@ internal class RevolvingShelfState(val count: Int, initialIndex: Int, private va
     var moving by mutableStateOf(false)
         private set
     val selectedIndex by derivedStateOf { shelfIndex(position, count) }
+    // Caption, announced position and primary action follow a completed turn, not every midpoint.
+    var settledIndex by mutableIntStateOf(selectedIndex)
+        private set
     private var targetPosition = position
     private var job: Job? = null
     private var generation = 0
@@ -89,6 +97,7 @@ internal class RevolvingShelfState(val count: Int, initialIndex: Int, private va
         stop()
         position = shelfIndex(position, count).toFloat()
         targetPosition = position
+        settledIndex = selectedIndex
     }
 
     fun beginDrag() {
@@ -122,6 +131,7 @@ internal class RevolvingShelfState(val count: Int, initialIndex: Int, private va
         if (!animated || spec.durationMs <= 0 || spec.intensity <= 0f || targetPosition == position) {
             position = shelfIndex(targetPosition, count).toFloat()
             targetPosition = position
+            settledIndex = selectedIndex
             moving = false
             return
         }
@@ -134,6 +144,7 @@ internal class RevolvingShelfState(val count: Int, initialIndex: Int, private va
                 }
                 position = shelfIndex(targetPosition, count).toFloat()
                 targetPosition = position
+                settledIndex = selectedIndex
             } finally {
                 if (generation == run) moving = false
             }

@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,12 +38,17 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -48,6 +56,8 @@ import com.folio.reader.model.CloudState
 import com.folio.reader.model.Collection
 import com.folio.reader.model.Series
 import com.folio.reader.model.Tag
+import com.folio.reader.model.ReaderPassageTarget
+import com.folio.reader.ui.components.FolioChip
 import com.folio.reader.ui.components.FolioEyebrow
 import com.folio.reader.ui.components.FolioTopBar
 import com.folio.reader.ui.components.LoadingPlaceholder
@@ -69,7 +79,8 @@ fun BookDetailScreen(
     onTagClick: (Tag) -> Unit = {},
     onSeriesClick: (Series) -> Unit = {},
     onCollectionClick: (Collection) -> Unit = {},
-    viewModel: BookDetailViewModel
+    viewModel: BookDetailViewModel,
+    onOpenPassage: ((ReaderPassageTarget) -> Unit)? = null,
 ) {
     // No `initial`: book is a StateFlow, so this resolves to the overload that reads
     // its current value on the first frame — the seeded book from the tapped cover,
@@ -91,6 +102,10 @@ fun BookDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showMetadataEditor by remember { mutableStateOf(false) }
     var showTagPicker by remember { mutableStateOf(false) }
+    var section by rememberSaveable { mutableStateOf(0) }
+    val savedEntries = remember(highlights, bookmarks, notes) {
+        bookSavedEntries(highlights, bookmarks, notes)
+    }
 
     if (showTagPicker) {
         com.folio.reader.ui.tags.TagPickerDialog(
@@ -189,23 +204,7 @@ fun BookDetailScreen(
                 item {
                     BookHeaderSection(
                         book = b,
-                        series = series,
-                        collections = collections,
-                        tags = tags,
-                        sessionsCount = sessions.size,
                         wordsRead = sessions.sumOf { it.wordsRead },
-                        highlightsCount = highlights.size,
-                        bookmarksCount = bookmarks.size,
-                        notesCount = notes.size,
-                        onTagClick = onTagClick,
-                        onSeriesClick = onSeriesClick,
-                        onCollectionClick = onCollectionClick,
-                        onAddTags = { showTagPicker = true },
-                        onSuggestTags = if (viewModel.canSuggestTags) {
-                            { viewModel.suggestTags() }
-                        } else {
-                            null
-                        },
                         onCoverClick = onStartReading,
                         // Drives the finish projection from the reader's measured pace
                         // rather than a fixed wpm — same source the library rows and
@@ -214,17 +213,73 @@ fun BookDetailScreen(
                     )
                 }
 
-                // Auto-tagging proposals (ML_PLAN Phase 5 #2). Sits below the header rather
-                // than inside the chip row: every suggestion carries a score and a reason,
-                // and a chip has room for neither. It also has to be able to say "this book
-                // is not indexed yet", which is a sentence, not a chip.
-                if (tagSuggestions.isVisible) {
-                    item {
-                        // A distinct proposal block after the header — a change of
-                        // section kind, so the full movement gap leads it.
+                item(key = "sections") {
+                    LazyRow(
+                        modifier = Modifier.selectableGroup(),
+                        contentPadding = PaddingValues(horizontal = FolioTokens.gutter, vertical = FolioTokens.space2),
+                        horizontalArrangement = Arrangement.spacedBy(FolioTokens.space1),
+                    ) {
+                        items(3) { index ->
+                            FolioChip(
+                                selected = section == index,
+                                onClick = { section = index },
+                                label = listOf("Reading", "About", "Saved")[index],
+                                modifier = Modifier.semantics {
+                                    selected = section == index
+                                    role = Role.Tab
+                                },
+                            )
+                        }
+                    }
+                }
+
+                if (section == 0) {
+                    item(key = "reading") {
+                        Box(Modifier.padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space2)) {
+                            if (sessions.isEmpty() && highlights.isEmpty()) {
+                                Text(
+                                    "Your reading history will appear here after you start reading.",
+                                    style = FolioTheme.typography.bodyMedium,
+                                    color = FolioTheme.colors.onSurfaceVariant,
+                                )
+                            } else {
+                                BookReadingSection(
+                                    sessions = sessions,
+                                    highlights = highlights,
+                                    totalWords = b.totalWords,
+                                    progress = b.normalizedProgress,
+                                )
+                            }
+                        }
+                    }
+                    item(key = "reading-totals") {
                         Column {
-                            Spacer(Modifier.height(FolioTokens.spaceMovement))
-                            Box(modifier = Modifier.padding(horizontal = FolioTokens.gutter)) {
+                            Spacer(Modifier.height(FolioTokens.spaceBeat))
+                            StatsRow(
+                                sessionsCount = sessions.size,
+                                wordsRead = sessions.sumOf { it.wordsRead },
+                            )
+                        }
+                    }
+                }
+
+                if (section == 1) {
+                    item(key = "about") {
+                        BookAboutSection(
+                            book = b,
+                            series = series,
+                            collections = collections,
+                            tags = tags,
+                            onTagClick = onTagClick,
+                            onSeriesClick = onSeriesClick,
+                            onCollectionClick = onCollectionClick,
+                            onAddTags = { showTagPicker = true },
+                            onSuggestTags = if (viewModel.canSuggestTags) ({ viewModel.suggestTags() }) else null,
+                        )
+                    }
+                    if (tagSuggestions.isVisible) {
+                        item(key = "tag-suggestions") {
+                            Box(Modifier.padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.spaceBeat)) {
                                 TagSuggestionPanel(
                                     state = tagSuggestions,
                                     onApply = viewModel::applySuggestion,
@@ -234,61 +289,35 @@ fun BookDetailScreen(
                             }
                         }
                     }
+                    if (b.cloudState != CloudState.LOCAL_ONLY) {
+                        item(key = "sync") {
+                            Column {
+                                Spacer(Modifier.height(FolioTokens.spaceBeat))
+                                CloudStatusSection(cloudState = b.cloudState)
+                            }
+                        }
+                    }
                 }
 
-                item {
-                    // The card carries the page's side margin like every other block
-                    // here; without it the panel ran under both screen edges and its
-                    // rim was clipped away.
-                    //
-                    // Header/proposal → reading card is a change of section kind, so
-                    // the movement gap (36dp) leads this block.
-                    Column {
-                        Spacer(Modifier.height(FolioTokens.spaceMovement))
-                        Box(modifier = Modifier.padding(horizontal = FolioTokens.gutter)) {
-                            BookReadingSection(
-                                sessions = sessions,
-                                highlights = highlights,
-                                totalWords = b.totalWords,
-                                progress = b.normalizedProgress,
+                if (section == 2) {
+                    item(key = "saved-heading") {
+                        Column(
+                            Modifier.padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space2),
+                            verticalArrangement = Arrangement.spacedBy(FolioTokens.space1),
+                        ) {
+                            FolioEyebrow("Saved in this book")
+                            Text(
+                                if (savedEntries.isEmpty()) "No saved passages or notes yet. Save them while reading to return here."
+                                else "${highlights.size} highlights, ${bookmarks.size} bookmarks, ${notes.size} notes",
+                                style = FolioTheme.typography.bodySmall,
+                                color = FolioTheme.colors.onSurfaceVariant,
                             )
                         }
                     }
-                }
-
-                if (b.cloudState != CloudState.LOCAL_ONLY) {
-                    item {
-                        // Opens the status/stats grouping — a change of kind from the
-                        // reading card above.
-                        Column {
-                            Spacer(Modifier.height(FolioTokens.spaceMovement))
-                            CloudStatusSection(cloudState = b.cloudState)
-                        }
+                    items(savedEntries, key = { it.key }) { entry ->
+                        BookSavedRow(entry, onOpenPassage)
                     }
                 }
-
-                item {
-                    // A related line when the cloud-status line precedes it (beat, 20dp);
-                    // otherwise the reading card is directly above, a change of kind
-                    // (movement, 36dp).
-                    val statsLeadingGap = if (b.cloudState != CloudState.LOCAL_ONLY) {
-                        FolioTokens.spaceBeat
-                    } else {
-                        FolioTokens.spaceMovement
-                    }
-                    Column {
-                        Spacer(Modifier.height(statsLeadingGap))
-                        StatsRow(
-                            sessionsCount = sessions.size,
-                            wordsRead = sessions.sumOf { it.wordsRead },
-                            highlightsCount = highlights.size,
-                            bookmarksCount = bookmarks.size,
-                            notesCount = notes.size
-                        )
-                    }
-                }
-
-                // Removed ReadingActionSection - just tap cover to read
             }
         }
 

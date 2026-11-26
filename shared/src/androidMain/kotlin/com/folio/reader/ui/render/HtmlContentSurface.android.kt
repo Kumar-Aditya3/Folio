@@ -93,6 +93,7 @@ actual fun HtmlContentSurface(
     onSelectionBounds: ((ReaderSelectionBounds?) -> Unit)?,
 ) {
     val currentTapHandler = rememberUpdatedState(onTap)
+    val currentFindResult = rememberUpdatedState(LocalReaderFindResult.current)
     // Display-cutout inset (CSS px == dp in the WebView). The reader draws edge-to-edge
     // (enableEdgeToEdge) so a paged page sat UNDER the top notch: the text was vertically
     // centred in the full screen, but the notch ate into the top margin so the block read
@@ -588,6 +589,11 @@ actual fun HtmlContentSurface(
                 }
                 if (READER_DEBUG_LOG && t.startsWith("folio-")) android.util.Log.i("FolioLoad", "title=${t.take(140)}")
                 when {
+                    t.startsWith("folio-find:") -> {
+                        if (!docCommittedNow) return
+                        val result = readerFindMessage(t) ?: return
+                        mainHandler.post { currentFindResult.value?.invoke(result.first, result.second, result.third) }
+                    }
                     t.startsWith("folio-progress:") -> {
                         // A report only means something from the document that is actually
                         // on screen. `docCommitted` is scoped to the load key, so this drops

@@ -21,13 +21,13 @@ import kotlinx.coroutines.withContext
  */
 enum class SearchMode(val label: String) {
     /** FTS5 BM25 only — today's behaviour, and the baseline. */
-    FULL_TEXT("Exact"),
+    FULL_TEXT("Words"),
 
     /** Embedding cosine only. Finds paraphrases; misses rare proper nouns. */
     SEMANTIC("Meaning"),
 
     /** BM25 + cosine fused with RRF. */
-    HYBRID("Best"),
+    HYBRID("Combined"),
 }
 
 /** A single search hit. Carries enough to deep-link into the reader. */
@@ -316,6 +316,8 @@ class SemanticSearchRepository(
         mode: SearchMode,
         bookId: String? = null,
         limit: Int = DEFAULT_LIMIT,
+        /** Interactive search must distinguish an unavailable engine from a weak match. */
+        failOnUnavailable: Boolean = false,
     ): List<SemanticHit> = withContext(dispatcher) {
         if (query.isBlank()) return@withContext emptyList()
 
@@ -328,7 +330,7 @@ class SemanticSearchRepository(
                 } else {
                     searchRepository.search(query).first()
                 }
-            }.getOrElse { emptyList() }
+            }.getOrElse { if (it is CancellationException || failOnUnavailable) throw it else emptyList() }
         }
 
         if (mode == SearchMode.FULL_TEXT) {
@@ -344,8 +346,8 @@ class SemanticSearchRepository(
         // with it. The floor/margin returning an empty list is a legitimate answer and is handled
         // below; this only catches the failure that is not one.
         val semantic = runCatching {
-            semanticRank(query, bookId, candidateLimit = maxOf(limit * 4, SEMANTIC_CANDIDATES))
-        }.getOrElse { emptyList() }
+            semanticRank(query, bookId, candidateLimit = maxOf(limit * 4, SEMANTIC_CANDIDATES), failOnUnavailable = failOnUnavailable)
+        }.getOrElse { if (it is CancellationException || failOnUnavailable) throw it else emptyList() }
 
         if (mode == SearchMode.SEMANTIC) {
             // Collapse to one hit per chapter, keeping its best-scoring chunk. `semanticRank`
@@ -392,18 +394,10 @@ class SemanticSearchRepository(
             val bm = bm25ByChapter[key]
             val semanticHit = semanticByChapter[key]
             when {
-                // Both sides matched the same chapter. Keep the BM25 snippet — it is centred on
-                // the matched term, which is easier to recognise than an arbitrary chunk window —
-                // but carry the semantic hit's `charStart`/`chunkId` so the result still deep-links
-                // to the matched passage rather than to the top of the chapter. A `SearchResult`
-                // has no character offset (`toHit` sets -1), so without this the precise anchor the
-                // semantic side already computed would be thrown away whenever BM25 also matched.
+                // An approximate chunk anchor must keep its own excerpt. A BM25 excerpt can
+                // describe entirely different words elsewhere in the same chapter.
                 bm != null && semanticHit != null ->
-                    bm.toHit(hit.score).copy(
-                        charStart = semanticHit.charStart,
-                        chapterFraction = semanticHit.chapterFraction,
-                        chunkId = semanticHit.chunkId,
-                    )
+                    semanticHit.copy(score = hit.score)
                 bm != null -> bm.toHit(hit.score)
                 else -> semanticHit?.copy(score = hit.score)
             }
@@ -489,12 +483,19 @@ class SemanticSearchRepository(
         query: String,
         bookId: String?,
         candidateLimit: Int,
+        failOnUnavailable: Boolean = false,
     ): List<SemanticHit> {
         // Scope the load to the queried book. In-book search then holds only that book's vectors,
         // and cross-book search (bookId null) loads the whole int8 index.
-        if (!preload(bookId)) return emptyList()
+        if (!preload(bookId)) {
+            check(!failOnUnavailable) { "Semantic index unavailable" }
+            return emptyList()
+        }
         val current = index ?: return emptyList()
-        val vector = embedOne(query, EmbedKind.QUERY) ?: return emptyList()
+        val vector = embedOne(query, EmbedKind.QUERY) ?: run {
+            check(!failOnUnavailable) { "Embedding model unavailable" }
+            return emptyList()
+        }
 
         // With a book-scoped index the whole index is already the wanted book, so the per-hit
         // filter is only needed for the whole-library scope.

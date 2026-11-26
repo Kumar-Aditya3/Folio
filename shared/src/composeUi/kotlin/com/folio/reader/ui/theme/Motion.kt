@@ -444,10 +444,7 @@ private val DECORATIVE = setOf(MotionKey.ShimmerSweep, MotionKey.LiquidSweep, Mo
 /**
  * The reduced-motion version of a spec: the same animation, shorter, with the decoration removed.
  *
- * Deliberately **not** a freeze and **not** a snap-to-end. A reader who asks for less motion still
- * benefits from knowing that something arrived and from where — a field frozen mid-drift reads as a
- * rendering bug, and a UI that teleports between states is harder to follow than one that moves
- * briefly. So:
+ * Functional transitions retain brief feedback; ambient and decorative movement stops.
  *
  * - a spring becomes an instant (press and the segmented indicator have no duration to shorten);
  * - a transition is capped at [REDUCED_MAX_MS] and keeps its easing, so its *character* survives;
@@ -456,14 +453,8 @@ private val DECORATIVE = setOf(MotionKey.ShimmerSweep, MotionKey.LiquidSweep, Mo
  */
 internal fun MotionSpec.reducedFor(key: MotionKey): MotionSpec = when {
     key == MotionKey.ChipDwell -> this
-    // A background layer is not a transition, and its period is not a duration to shorten. The room
-    // calms by *stretching* — a period four times as long reads as air rather than as movement —
-    // and by halving its amplitude. Clamping a 47-second period to 140 ms, which is what treating
-    // every row as a transition does, would have made the reduced room the fastest thing in the app.
-    channel == MotionChannel.FIELD -> copy(
-        durationMs = if (durationMs == 0L) 0L else (durationMs * REDUCED_PERIOD_STRETCH).toLong().coerceAtMost(MAX_PERIOD_MS),
-        intensity = intensity * 0.5f,
-    )
+    // Park clocked ambience, not zero-duration appearance factors such as FieldScale.
+    channel == MotionChannel.FIELD && durationMs > 0L -> copy(intensity = 0f)
     key in DECORATIVE -> copy(intensity = 0f, spring = null)
     spring != null -> copy(durationMs = 0L, spring = null)
     durationMs == 0L -> this
@@ -472,9 +463,6 @@ internal fun MotionSpec.reducedFor(key: MotionKey): MotionSpec = when {
         intensity = intensity.coerceIn(REDUCED_MIN_INTENSITY, 1f),
     )
 }
-
-/** How much longer a slow layer's period becomes under reduce-motion. */
-private const val REDUCED_PERIOD_STRETCH = 4f
 
 /** The device tier's own adjustment: cheaper shapes, same design. */
 private fun MotionSpec.underTier(tier: MotionTier, key: MotionKey): MotionSpec = when (tier) {
@@ -592,9 +580,7 @@ fun resolveMotion(
     return ResolvedMotion(
         table = table,
         reduced = reduced,
-        // Under reduce-motion the room does not stop: it crawls. A field frozen mid-drift reads as
-        // a rendering bug, and the reader asked for less motion, not for a still image.
-        fieldSpeedFactor = speedFactor * if (reduced) REDUCED_FIELD_SPEED else 1f,
+        fieldSpeedFactor = if (reduced) 0f else speedFactor,
         // The tier's own field damping rides on top of the reader's choice.
         fieldIntensityFactor = intensityFactor *
             if (tier == MotionTier.CONSTRAINED) 0.7f else 1f,
@@ -603,9 +589,6 @@ fun resolveMotion(
         tier = tier,
     )
 }
-
-/** How much of its rate the field keeps under reduce-motion. Slow enough to read as still. */
-private const val REDUCED_FIELD_SPEED = 0.15f
 
 /**
  * Applies a channel factor.

@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folio.reader.ui.theme.MotionKey
+import com.folio.reader.ui.theme.LocalMotion
 import com.folio.reader.ui.theme.rememberMotionEnabled
 import com.folio.reader.ui.theme.rememberMotionSpec
 
@@ -21,7 +22,7 @@ internal fun ReadingDeskSection(
     bottomInset: Dp,
     content: @Composable () -> Unit,
 ) {
-    val motion = rememberMotionEnabled()
+    val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     val spec = rememberMotionSpec(MotionKey.ChartEntry)
     val animate = enabled && motion && spec.durationMs > 0 && spec.intensity > 0f
     val density = LocalDensity.current

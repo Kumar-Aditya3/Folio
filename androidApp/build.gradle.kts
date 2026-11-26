@@ -32,8 +32,8 @@ android {
         applicationId = "com.folio.reader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 185
-        versionName = "1.2.131"
+        versionCode = 194
+        versionName = "1.2.140"
         vectorDrawables.useSupportLibrary = true
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

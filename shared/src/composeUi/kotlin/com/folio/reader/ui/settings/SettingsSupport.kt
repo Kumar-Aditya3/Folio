@@ -22,6 +22,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -34,7 +35,7 @@ import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.UiFonts
 
 @Composable
-fun SettingsLivePreview(settings: ReaderSettings) {
+fun SettingsLivePreview(settings: ReaderSettings, compact: Boolean = true) {
     val theme = settings.customTheme ?: Theme.getPreset(settings.themeId)
     val fontFamily = readerFontFamily(settings, settings.fontFamily, settings.fontWeight)
     val align = when (settings.alignment) {
@@ -46,13 +47,12 @@ fun SettingsLivePreview(settings: ReaderSettings) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
             .clip(shape)
             .background(Color(theme.background))
             .border(1.dp, Color(theme.divider), shape)
             .padding(
                 horizontal = settings.margins.left.coerceIn(0f, 28f).dp,
-                vertical = 18.dp
+                vertical = 14.dp
             )
     ) {
         // The reader centres a measure-capped column — PageEngine.measurePx caps the
@@ -70,7 +70,7 @@ fun SettingsLivePreview(settings: ReaderSettings) {
             }
             Column(Modifier.widthIn(max = maxWidth * capRatio)) {
                 Text(
-                    text = "Chapter One",
+                    text = "The Reading Room",
                     style = TextStyle(
                         fontFamily = fontFamily,
                         fontSize = (settings.fontSize * 1.3f).sp,
@@ -78,7 +78,9 @@ fun SettingsLivePreview(settings: ReaderSettings) {
                         letterSpacing = settings.letterSpacing.sp,
                         color = Color(theme.headingText),
                         textAlign = align
-                    )
+                    ),
+                    maxLines = if (compact) 1 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(8.dp))
                 val bodyStyle = TextStyle(
@@ -92,32 +94,36 @@ fun SettingsLivePreview(settings: ReaderSettings) {
                 )
                 Text(
                     text = withWordSpacing(
+                        if (compact) "The room was quiet but for the rain." else
                         "The reading room was quiet but for the rain, and the lamplight had " +
                             "made a small country of its own on the table, where the pages waited " +
                             "for someone to turn them.",
                         settings.wordSpacing
                     ),
-                    style = bodyStyle
+                    style = bodyStyle,
+                    maxLines = if (compact) 2 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 // Paragraph spacing is a multiple of the text size, exactly as the reader
                 // applies it — a second paragraph is the only way the control can show.
                 Spacer(Modifier.height((settings.fontSize * settings.paragraphSpacing).dp))
                 Text(
                     text = withWordSpacing(
-                        "She turned one, and then another, and the evening went on without her.",
+                        if (compact) "She turned a page." else "She turned one, and then another, and the evening went on without her.",
                         settings.wordSpacing
                     ),
-                    style = bodyStyle
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "${readerFontLabel(settings, settings.fontFamily)} · " +
-                        "${settings.fontSize.toInt()}sp · " +
-                        "${"%.1f".format(settings.lineHeight)} line · ${theme.name}",
-                    style = TextStyle(fontSize = 11.sp, color = Color(theme.secondaryText))
+                    style = bodyStyle,
+                    maxLines = if (compact) 1 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Page preview · ${readerFontLabel(settings, settings.fontFamily)} · " +
+                "${settings.fontSize.toInt()}sp · ${theme.name}",
+            style = TextStyle(fontSize = 11.sp, color = Color(theme.secondaryText)),
+        )
     }
 }
 

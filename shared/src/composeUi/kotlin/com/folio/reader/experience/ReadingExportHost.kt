@@ -16,7 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
@@ -24,13 +23,9 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.folio.reader.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -38,44 +33,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Base64
 
-@Composable internal fun ExperienceDialog(title: String, onDismiss: () -> Unit, anchor: Rect? = null, content: @Composable ColumnScope.() -> Unit) {
-    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
-    val timing = rememberMotionAnimation<Float>(if (title == "Export quote") MotionKey.QuoteExportReveal else MotionKey.ReadingPaperReveal)
-    val reduced = LocalMotion.current.reduced
-    LaunchedEffect(Unit) { if (reduced) progress.snapTo(1f) else progress.animateTo(1f, timing) }
-    val atmosphere = FolioTheme.atmosphere
-    val sourceWindow = LocalWindowInfo.current.containerSize
-    var paneSize by remember { mutableStateOf(IntSize.Zero) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-            Surface(Modifier.widthIn(max = 620.dp).heightIn(max = maxHeight * .94f)
-                .onSizeChanged { paneSize = it }
-                .graphicsLayer {
-                    val amount = progress.value
-                    alpha = amount
-                    if (!reduced && anchor != null && paneSize.width > 0 && paneSize.height > 0) {
-                        val width = (anchor.width / paneSize.width).coerceIn(.12f, .95f)
-                        val height = (anchor.height / paneSize.height).coerceIn(.08f, .95f)
-                        scaleX = width + (1f - width) * amount
-                        scaleY = height + (1f - height) * amount
-                        translationX = (anchor.center.x - sourceWindow.width / 2f) * (1f - amount)
-                        translationY = (anchor.center.y - sourceWindow.height / 2f) * (1f - amount)
-                    } else {
-                        scaleX = if (reduced) 1f else .96f + .04f * amount; scaleY = scaleX
-                    }
-                }
-                .border(1.dp, atmosphere.rimLight.copy(alpha = .25f), RoundedCornerShape(28.dp)),
-                shape = RoundedCornerShape(28.dp), color = FolioTheme.colors.surface,
-                contentColor = FolioTheme.colors.onSurface, tonalElevation = 3.dp) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(title, style = FolioTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                        TextButton(onClick = onDismiss) { Text("Close") }
-                    }
-                    content()
-                }
-            }
-        }
+@Composable internal fun ExperienceDialog(title: String, onDismiss: () -> Unit, anchor: Rect? = null,
+    wide: Boolean = false, dismissEnabled: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    com.folio.reader.ui.components.FolioDialog(
+        expanded = true, onDismissRequest = onDismiss, title = title, anchor = anchor,
+        readerMaterial = true,
+        fillAlpha = com.folio.reader.ui.reader.readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
+        maxWidth = if (wide) 620.dp else 420.dp, dismissEnabled = dismissEnabled,
+    ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }
 
@@ -148,7 +114,7 @@ import java.util.Base64
             finally { busy = false }
         }
     }
-    ExperienceDialog("Export quote", { if (!busy) onDismiss() }, anchor = anchor) {
+    ExperienceDialog("Export quote", onDismiss, anchor = anchor, wide = true, dismissEnabled = !busy) {
         ExperienceChoices(CardTemplate.entries.map { it.title }, options.template.ordinal) { options = options.copy(template = CardTemplate.entries[it]) }
         ExperienceChoices(CardFormat.entries.map { it.title }, options.format.ordinal) { options = options.copy(format = CardFormat.entries[it]) }
         pages.getOrNull(index)?.let { page ->
@@ -249,7 +215,7 @@ import java.util.Base64
             finally { busy = false }
         }
     }
-    ExperienceDialog("Your reading journal", { if (!busy) onDismiss() }) {
+    ExperienceDialog("Your reading journal", onDismiss, wide = true, dismissEnabled = !busy) {
         Text(snapshot.book.displayTitle, style = FolioTheme.typography.quote)
         Text("${snapshot.sources.size} saved passages and notes", color = FolioTheme.colors.onSurfaceVariant)
         ExperienceChoices(listOf("Editorial", "Ink saver"), if (options.inkSaver) 1 else 0) { options = options.copy(inkSaver = it == 1) }

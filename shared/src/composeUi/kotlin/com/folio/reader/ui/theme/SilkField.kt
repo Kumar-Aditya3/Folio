@@ -256,6 +256,7 @@ private val FIELD_TICK_MS = FieldMotion.silkTickMs
 fun Modifier.folioSilkBackground(
     forceStatic: Boolean = false,
     blooms: Boolean = true,
+    emphasis: Float = 1f,
 ): Modifier {
     val top = FolioTheme.atmosphere.fieldTop
     val bottom = FolioTheme.atmosphere.fieldBottom
@@ -269,7 +270,7 @@ fun Modifier.folioSilkBackground(
     // while still leaving a correct still picture for the brief moment before the shader paints.
     // With [blooms] off there is nothing left on this layer that moves, so the clock is dropped
     // too rather than ticking for a picture that cannot change.
-    val animate = rememberMotionEnabled() && !forceStatic && blooms
+    val animate = rememberMotionEnabled() && !LocalMotion.current.reduced && !forceStatic && blooms && emphasis > 0f
 
     // This modifier is now the **base** ground-plane layer only: a vertical ramp plus soft
     // drifting blooms. The per-theme Mirage animation is a separate opaque composable stacked
@@ -316,7 +317,7 @@ fun Modifier.folioSilkBackground(
     val vibeUp = ((vibrancy - VIBRANCY_NEUTRAL) / (1f - VIBRANCY_NEUTRAL)).coerceIn(0f, 1f)
     val vibeDown = ((VIBRANCY_NEUTRAL - vibrancy) / VIBRANCY_NEUTRAL).coerceIn(0f, 1f)
     val bloomAlpha = (if (dark) 0.20f else 0.46f) *
-        (1f + vibeUp * BLOOM_ALPHA_SPAN - vibeDown * BLOOM_ALPHA_MUTE)
+        (1f + vibeUp * BLOOM_ALPHA_SPAN - vibeDown * BLOOM_ALPHA_MUTE) * emphasis.coerceIn(0f, 1f)
 
     return drawWithCache {
         val w = size.width
@@ -328,7 +329,7 @@ fun Modifier.folioSilkBackground(
             drawRect(fieldBrush)
             // Read in the draw phase, so a tick re-draws this layer without recomposing the
             // tree that contains it — the same discipline the ambient light and the lamp keep.
-            if (!blooms) return@onDrawBehind
+            if (!blooms || bloomAlpha <= 0f) return@onDrawBehind
             val p = phases.value
             if (pools.isNotEmpty()) {
                 drawBloom(pools[0], p.getOrElse(0) { 0f }, 0.26f, 0.30f, 1.20f, bloomAlpha, blend, w, h, maxDim)

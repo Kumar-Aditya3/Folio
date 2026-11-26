@@ -77,24 +77,7 @@ import com.folio.reader.ui.theme.FolioTokens
 @Composable
 internal fun BookHeaderSection(
     book: Book,
-    series: Series?,
-    collections: List<Collection>,
-    tags: List<Tag>,
-    sessionsCount: Int,
     wordsRead: Long,
-    highlightsCount: Int,
-    bookmarksCount: Int,
-    notesCount: Int,
-    onTagClick: (Tag) -> Unit,
-    onSeriesClick: (Series) -> Unit,
-    onCollectionClick: (Collection) -> Unit,
-    onAddTags: () -> Unit,
-    /**
-     * Phase 5 #2's entry point. Null when the build has no auto-tagger wired, in which case
-     * the chip is not rendered at all — an affordance that cannot do anything is worse than
-     * an absent one.
-     */
-    onSuggestTags: (() -> Unit)? = null,
     onCoverClick: () -> Unit = {},
     /**
      * This book's reading sessions, used to project a finish from the reader's own
@@ -104,6 +87,7 @@ internal fun BookHeaderSection(
     sessions: List<ReadingSession> = emptyList(),
 ) {
     val colors = FolioTheme.colors
+    androidx.compose.runtime.LaunchedEffect(book.id) { com.folio.reader.ui.theme.FolioFieldScene.select("book:${book.id}") }
     val accent = rememberCoverAccent(book.coverPath, colors.accentProgress)
     FolioAmbientSource(accent)
     FolioCoverLightSource(rememberCoverLight(book.coverPath))
@@ -126,7 +110,11 @@ internal fun BookHeaderSection(
                     }
                     val identity: @Composable () -> Unit = {
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            FolioEyebrow(if (book.normalizedProgress > 0.0) "Reading" else "In your library", accent = colors.primary)
+                            FolioEyebrow(when {
+                                book.normalizedProgress >= .999 -> "Finished"
+                                book.normalizedProgress > 0.0 -> "Reading"
+                                else -> "In your library"
+                            }, accent = colors.primary)
                             Text(book.title, style = FolioTheme.typography.headlineMedium, color = colors.onSurface,
                                 modifier = Modifier.sharedTextOrNoop(FolioSharedKeys.bookTitle(book.id)))
                             book.subtitle?.takeIf { it.isNotBlank() }?.let {
@@ -152,7 +140,23 @@ internal fun BookHeaderSection(
                     accessibilityLabel = "Read ${book.title}")
             }
         }
-        BookMetadataGrid(book = book, accent = accent)
+    }
+}
+
+@Composable
+internal fun BookAboutSection(
+    book: Book,
+    series: Series?,
+    collections: List<Collection>,
+    tags: List<Tag>,
+    onTagClick: (Tag) -> Unit,
+    onSeriesClick: (Series) -> Unit,
+    onCollectionClick: (Collection) -> Unit,
+    onAddTags: () -> Unit,
+    onSuggestTags: (() -> Unit)?,
+) {
+    val accent = rememberCoverAccent(book.coverPath, FolioTheme.colors.accentProgress)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceBeat)) {
         Box(Modifier.padding(horizontal = FolioTokens.gutter)) {
             BookChipsRow(series, collections, tags, onTagClick, onSeriesClick, onCollectionClick,
                 onAddTags, onSuggestTags)
@@ -162,6 +166,7 @@ internal fun BookHeaderSection(
                 BookDescription(description = it)
             }
         }
+        BookMetadataGrid(book = book, accent = accent)
     }
 }
 

@@ -21,7 +21,9 @@ actual fun FolioThemeField(
     vibrancy: Float,
     modifier: Modifier,
 ) {
-    // Intentionally empty: the fallback painted underneath stands alone.
+    val background = kind.materialBackground()
+    if (background != null) FolioStudioField(background, modifier, animate = animate)
+    else if (kind.isOpticalField()) FolioOpticalField(kind, top, bottom, pools, animate, 1f, modifier)
 }
 
 actual fun folioThemeFieldSupported(): Boolean = false

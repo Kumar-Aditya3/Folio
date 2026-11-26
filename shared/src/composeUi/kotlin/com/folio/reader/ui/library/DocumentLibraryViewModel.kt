@@ -124,11 +124,11 @@ class DocumentLibraryViewModel(
     private val documents: Flow<Result<List<Document>>> =
         combine(query.debounce { if (it.isBlank()) 0L else 180L }.distinctUntilChanged(), reload) { value, _ -> value }
         .flatMapLatest { value ->
-            if (value.isBlank()) repository.observeDocuments()
-            else repository.searchDocuments(value.trim())
+            val source = if (value.isBlank()) repository.observeDocuments()
+                else repository.searchDocuments(value.trim())
+            // Keep the reload/query lane alive after one failed subscription.
+            source.map { Result.success(it) }.catch { emit(Result.failure(it)) }
         }
-        .map { Result.success(it) }
-        .catch { emit(Result.failure(it)) }
 
     private val filteredDocuments = combine(documents, categoryMembership) { result, membership ->
         result.map { source ->

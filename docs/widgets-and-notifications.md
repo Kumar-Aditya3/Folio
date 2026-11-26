@@ -33,6 +33,8 @@ Launchers without pinning support show instructions for their widget picker.
   Widgets refresh after app use, during reading (throttled), and through Android's
   30-minute widget update mechanism. Playback state and palette changes refresh
   immediately after a short debounce. Every bitmap update replaces the full view.
+  Widget taps open Folio's task and wait for the navigation graph to mount before
+  opening their destination, including on a cold launch or after first-run setup.
 
 Reading reminders are off by default. Enabling them requests notification
 permission when necessary. A local WorkManager check considers the chosen time
@@ -56,3 +58,5 @@ Notification content is marked private for lock-screen presentation.
 - `AudiobookWidgetStateTest` covers empty, missing-model, paused, playing,
   preparing, error, and finished states. It also verifies that a stale pause
   action cannot affect another book.
+- `WidgetLaunchTest` covers startup navigation, deleted-item fallback, narration
+  setup's back stack, recreation, and repeated widget taps reusing the activity.

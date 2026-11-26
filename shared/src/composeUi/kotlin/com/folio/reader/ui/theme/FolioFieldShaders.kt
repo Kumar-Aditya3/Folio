@@ -81,6 +81,20 @@ float3 fieldColor(float t) {
 float3 fieldSwatch(float index) {
     return fieldColor(mod(index, 5.0) * 0.25);
 }
+// One rich palette pigment keeps a material coherent without mixing complementary hues to grey.
+float pigmentStrength(float3 color) {
+    float luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
+    float3 deviation = color - float3(luminance);
+    return dot(deviation, deviation);
+}
+float3 materialPigment() {
+    float3 pigment = u_color1;
+    if (pigmentStrength(u_color2) > pigmentStrength(pigment)) pigment = u_color2;
+    if (pigmentStrength(u_color3) > pigmentStrength(pigment)) pigment = u_color3;
+    if (pigmentStrength(u_color4) > pigmentStrength(pigment)) pigment = u_color4;
+    if (pigmentStrength(u_color5) > pigmentStrength(pigment)) pigment = u_color5;
+    return pigment;
+}
 float3 fieldLight(float t) {
     return mix(u_color4, u_color5, clamp(t, 0.0, 1.0));
 }
@@ -128,17 +142,15 @@ float cloudNoise(float2 p) {
 
 private const val WARP_FIELD = """
 half4 main(float2 xy) {
-    float2 p = turn(fieldUv(xy), -0.38);
+    float2 p = turn(fieldUv(xy), -0.28);
     float t = u_time;
-    p.x += 0.26 * sin(p.y * 2.4 + t * 0.90) + 0.12 * sin(p.y * 4.1 - t * 0.70);
-    float pleat = p.x * 12.0 - t * 1.40 + 1.20 * sin(p.y * 1.9 - t * 0.80)
-                  + 0.45 * sin(p.y * 4.2 + t * 0.65);
+    p.x += 0.075 * sin(p.y * 1.8 + t * 0.42) + 0.025 * sin(p.y * 3.2 - t * 0.30);
+    float pleat = p.x * 8.0 - t * 0.72 + 0.42 * sin(p.y * 1.6 - t * 0.35);
     float fold = 0.5 + 0.5 * sin(pleat);
-    float band = floor((pleat + 1.5707963) / TAU);
-    float3 silk = fieldSwatch(mod(band, 5.0));
-    silk = mix(u_back, silk, 0.12 + 0.88 * smoothstep(0.12, 0.80, fold));
-    float catchLight = pow(0.5 + 0.5 * sin(pleat + 0.6), 12.0);
-    return finishField(mix(silk, fieldLight(fold), 0.24 * catchLight));
+    float3 pigment = materialPigment();
+    float3 silk = mix(u_back, pigment, 0.16 + 0.62 * smoothstep(0.08, 0.92, fold));
+    float catchLight = pow(0.5 + 0.5 * sin(pleat + 0.45), 9.0);
+    return finishField(mix(silk, mix(pigment, float3(1.0), 0.12), 0.16 * catchLight));
 }
 """
 
@@ -245,69 +257,62 @@ half4 main(float2 xy) {
 
 private const val METAL_FIELD = """
 half4 main(float2 xy) {
-    float2 p = fieldUv(xy);
+    float2 p = turn(fieldUv(xy), -0.24);
     float t = u_time;
-    float2 q = p + float2(0.30 * sin(p.y * 1.7 + t * 0.65),
-                         0.25 * sin(p.x * 2.1 - t * 0.75));
-    float a = q.x * 2.6 + q.y * 1.4 + t * 1.15;
-    float b = q.x * -3.8 + q.y * 2.7 - t * 0.95;
-    float c = q.x * 6.4 + q.y * 4.1 + t * 0.80;
-    // An analytic height-field normal: deforming mercury, with no object mask or ray march.
-    float dx = 1.43 * cos(a) - 0.988 * cos(b) + 1.024 * cos(c);
-    float dy = 0.77 * cos(a) + 0.702 * cos(b) + 0.656 * cos(c);
-    float2 slope = float2(dx + dy * 0.525 * cos(p.x * 2.1 - t * 0.75),
-                          dy + dx * 0.510 * cos(p.y * 1.7 + t * 0.65));
-    float3 normal = normalize(float3(-slope * 0.46, 1.0));
+    // A restrained metal sheet, with shallow ridges and broad studio reflections.
+    float a = p.x * 3.2 + p.y * 0.55 - t * 0.60;
+    float b = p.y * 2.6 - p.x * 0.32 + t * 0.38;
+    float dx = 0.64 * cos(a) - 0.0192 * cos(b);
+    float dy = 0.11 * cos(a) + 0.156 * cos(b);
+    float3 normal = normalize(float3(-float2(dx, dy), 1.0));
     float3 reflected = reflect(float3(0.0, 0.0, -1.0), normal);
-    float softbox = 1.0 - smoothstep(0.045, 0.22, abs(reflected.y + 0.25 + reflected.x * 0.14));
-    float stripLight = 1.0 - smoothstep(0.012, 0.09, abs(reflected.x * 0.4 - reflected.y + 0.72));
-    float darkBand = 1.0 - smoothstep(0.08, 0.26, abs(reflected.y - 0.30));
-    float grazing = pow(1.0 - normal.z, 2.0);
-    float3 tint = fieldColor(clamp(0.5 + reflected.x * 0.50, 0.0, 1.0));
-    float3 metal = mix(u_back, tint, 0.42 + 0.42 * smoothstep(-0.6, 0.6, reflected.y));
-    metal = mix(metal, u_back, darkBand * 0.70);
-    metal = mix(metal, u_color3, grazing * 0.24);
-    metal = mix(metal, fieldLight(0.5 + reflected.x * 0.5),
-                clamp(softbox * 0.90 + stripLight * 0.60 + grazing * 0.22, 0.0, 0.96));
+    float reflectionPhase = (reflected.x * 0.55 + reflected.y * 0.20 + p.x * 0.25 + p.y * 0.12) * 3.0 - t * 1.10;
+    float softbox = pow(0.5 + 0.5 * cos(reflectionPhase), 2.0);
+    float darkBand = 1.0 - smoothstep(0.12, 0.42, abs(reflected.x + 0.44));
+    float3 pigment = materialPigment();
+    float3 metal = mix(u_back, pigment, 0.44 + 0.28 * normal.z);
+    metal = mix(metal, u_back, darkBand * 0.32);
+    metal = mix(metal, mix(pigment, float3(1.0), 0.28), softbox * 0.62);
     return finishField(metal);
 }
 """
 
 private const val METABALLS_FIELD = """
+float smoothUnion(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+float sculptedBalls(float2 p) {
+    float distance = 10.0;
+    for (int i = 0; i < 3; i++) {
+        float fi = float(i);
+        float phase = fi * 2.0943951;
+        float2 center = float2(0.22 * sin(u_time * 0.44 + phase),
+                               0.62 * cos(u_time * 0.34 + phase));
+        float radius = 0.145 + 0.025 * fi;
+        distance = smoothUnion(distance, length(p - center) - radius, 0.045);
+    }
+    return distance;
+}
 half4 main(float2 xy) {
     float2 p = fieldUv(xy);
-    float t = u_time;
-    float potential = 0.0;
-    float2 gradient = float2(0.0);
-    float3 pigment = float3(0.0);
-    float pigmentWeight = 0.0;
-    for (int i = 0; i < 7; i++) {
-        float fi = float(i);
-        float phase = fi * 0.897598;
-        float2 center = float2(0.36 * sin(t * 0.85 + phase) + 0.10 * sin(t * 1.39 + phase * 2.0),
-                               0.80 * cos(t * 0.73 + phase) + 0.18 * sin(t * 1.11 + phase));
-        float radius = 0.15 + 0.045 * (0.5 + 0.5 * sin(t * 0.77 + phase));
-        float2 delta = p - center;
-        float denominator = dot(delta, delta) + 0.009;
-        float weight = radius * radius / denominator;
-        potential += weight;
-        gradient -= 2.0 * radius * radius * delta / (denominator * denominator);
-        // A dominant nearby droplet carries its own hue; distant balls must not grey every body.
-        pigment += fieldSwatch(fi) * weight * weight * weight;
-        pigmentWeight += weight * weight * weight;
-    }
-    float aa = pixelWidth() * max(length(gradient), 1.0);
-    float mask = smoothstep(1.22 - aa, 1.22 + aa, potential);
-    float halo = smoothstep(0.62, 1.24, potential) * 0.09;
-    float3 ground = mix(u_back, u_color2, halo);
-    float3 material = pigment / max(pigmentWeight, 0.001);
-    float3 normal = normalize(float3(-gradient * 0.07, 1.0));
-    float diffuse = max(dot(normal, normalize(float3(-0.45, -0.65, 1.0))), 0.0);
-    float specular = pow(max(dot(normal, normalize(float3(-0.45, -0.65, 1.0))), 0.0), 18.0);
-    float membrane = 1.0 - smoothstep(0.0, 0.28, abs(potential - 1.22));
-    material = mix(u_back, material, 0.62 + diffuse * 0.38);
-    material = mix(material, fieldLight(diffuse), clamp(specular * 0.32 + membrane * diffuse * 0.16, 0.0, 0.48));
-    return finishField(mix(ground, material, mask));
+    float distance = sculptedBalls(p);
+    float aa = pixelWidth();
+    float mask = 1.0 - smoothstep(-aa, aa, distance);
+    float epsilon = 0.0025;
+    float2 gradient = float2(sculptedBalls(p + float2(epsilon, 0.0)) - distance,
+                             sculptedBalls(p + float2(0.0, epsilon)) - distance) / epsilon;
+    float rim = clamp(1.0 + distance / 0.17, 0.0, 1.0);
+    float3 normal = normalize(float3(gradient * rim, sqrt(max(0.001, 1.0 - rim * rim))));
+    float3 lamp = normalize(float3(-0.48, -0.62, 1.0));
+    float diffuse = max(dot(normal, lamp), 0.0);
+    float reflection = pow(diffuse, 24.0);
+    float3 pigment = materialPigment();
+    float3 body = mix(u_back, pigment, 0.42 + 0.36 * diffuse);
+    body = mix(body, mix(pigment, float3(1.0), 0.15), reflection * 0.28);
+    float shadow = (1.0 - smoothstep(0.0, 0.07, sculptedBalls(p - float2(0.025, 0.045)))) * (1.0 - mask);
+    float3 ground = mix(u_back, u_back * 0.82, shadow * 0.35);
+    return finishField(mix(ground, body, mask));
 }
 """
 
@@ -392,28 +397,22 @@ half4 main(float2 xy) {
 private const val SMOKE_FIELD = """
 half4 main(float2 xy) {
     float t = u_time;
-    float2 center = float2(0.07 * sin(t * 0.65), -0.10 + 0.10 * cos(t * 0.75));
-    float2 p = turn(fieldUv(xy) - center, 0.10 * sin(t * 0.65));
-    p *= float2(0.93, 1.12 + 0.13 * sin(t * 0.90));
+    float2 center = float2(0.065 * sin(t * 0.55), -0.07 + 0.07 * cos(t * 0.45));
+    float2 p = turn(fieldUv(xy) - center, 0.045 * sin(t * 0.30));
+    p *= float2(0.96, 1.06);
     float radius = length(p);
     float angle = atan(p.y, p.x);
-    float ringRadius = 0.34 + 0.045 * sin(t * 0.95)
-                       + 0.026 * sin(angle * 3.0 + t * 0.85)
-                       + 0.018 * sin(angle * 5.0 - t * 1.15);
-    float turbulence = cloudNoise(turn(p, t * 0.55) * 8.0 + float2(t * 0.23, -t * 0.18));
-    float d = radius - ringRadius - (turbulence - 0.5) * 0.04;
-    float width = 0.060 + 0.025 * turbulence;
+    float ringRadius = 0.37 + 0.018 * sin(t * 0.45) + 0.008 * sin(angle * 3.0 + t * 0.4);
+    float turbulence = cloudNoise(p * 5.0 + float2(t * 0.12, -t * 0.10));
+    float d = radius - ringRadius - (turbulence - 0.5) * 0.025;
+    float width = 0.021 + 0.014 * turbulence;
     float ring = exp(-d * d / (width * width));
-    float haze = exp(-d * d / 0.018) * 0.12;
-    float filaments = 0.5 + 0.5 * sin(d * 82.0 + turbulence * 10.0 - t * 2.1);
-    float body = ring * (0.42 + 0.58 * smoothstep(0.28, 0.64, turbulence)) * (0.68 + 0.32 * filaments);
-    float light = 0.5 + 0.5 * dot(p / max(radius, 0.001), float2(-0.60, -0.80));
-    // Integer angular frequency keeps the cool and warm plumes continuous across atan's seam.
-    float tint = 0.5 + 0.5 * sin(angle * 2.0 - t * 0.90 + d * 8.0);
-    float3 smoke = fieldColor(tint);
-    float3 color = mix(u_back, u_color3, haze);
-    color = mix(color, smoke, clamp(body * 1.25, 0.0, 1.0));
-    color = mix(color, fieldLight(tint), body * light * 0.24);
+    float density = ring * (0.45 + 0.55 * smoothstep(0.30, 0.72, turbulence));
+    float breath = 0.65 + 0.35 * sin(angle * 2.0 - t * 0.40);
+    float3 pigment = materialPigment();
+    float3 color = mix(u_back, pigment, density * breath * 0.88);
+    float catchLight = max(dot(p / max(radius, 0.001), float2(-0.60, -0.80)), 0.0);
+    color = mix(color, mix(pigment, float3(1.0), 0.10), density * catchLight * 0.10);
     return finishField(color);
 }
 """

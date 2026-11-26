@@ -285,6 +285,17 @@ interface SearchRepository {
      * "this book has not been indexed yet" rather than "this book has no text".
      */
     suspend fun getChapterTexts(bookId: String): List<ChapterIndexEntry> = emptyList()
+
+    /** Bounded literal occurrences, separate from prefix-token FTS. */
+    suspend fun findInBook(bookId: String, query: String): BookFindResult {
+        val chapters = getChapterTexts(bookId)
+        val matches = mutableListOf<SearchResult>()
+        for (chapter in chapters) {
+            matches += literalChapterMatches(bookId, chapter, query, BOOK_FIND_LIMIT + 1 - matches.size)
+            if (matches.size > BOOK_FIND_LIMIT) break
+        }
+        return BookFindResult(matches.take(BOOK_FIND_LIMIT), chapters.size, matches.size > BOOK_FIND_LIMIT)
+    }
 }
 
 @Serializable
@@ -293,7 +304,11 @@ data class SearchResult(
     val chapterId: String,
     val spineIndex: Int,
     val title: String,
-    val context: String
+    val context: String,
+    /** Non-null only for local literal Find. Never inferred from a semantic snippet or fraction. */
+    val findText: String? = null,
+    /** Zero-based non-overlapping occurrence within this chapter's normalized text. */
+    val findOccurrence: Int = 0,
 )
 
 interface SettingsRepository {

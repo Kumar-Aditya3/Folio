@@ -63,7 +63,8 @@ internal fun DocumentReaderWorkspace(
     layout: ReaderWorkspaceLayout? = null,
 ) {
     ReaderWorkspace(active, documentReaderTools, state.document?.title.orEmpty(),
-        onSelect = { onCancelPreview(); onSelect(it) }, onDismiss = onDismiss, layout = layout) { tool ->
+        onSelect = { onCancelPreview(); onSelect(it) },
+        onDismiss = { if (state.preview != null) onCancelPreview() else onDismiss() }, layout = layout) { tool ->
         val preview = state.preview
         if (preview != null && tool != ReaderTool.Settings) {
             com.folio.reader.ui.components.FolioBackHandler { onCancelPreview() }
@@ -129,6 +130,8 @@ internal fun DocumentBookmarksPanel(
             Text(if (state.bookmarks.isEmpty()) "No bookmarks yet. Use the bookmark action to keep your reading location."
                 else "Bookmarks in this document. Preview a location before reading there.",
                 style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+            Text("Document highlights and notes are not available.", style = FolioTheme.typography.bodySmall,
+                color = FolioTheme.colors.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         }
         items(state.bookmarks, key = { it.id }) { bookmark ->
             val label = bookmark.label ?: when (val locator = bookmark.locator) {
@@ -196,6 +199,8 @@ internal fun DocumentPdfControlsPanel(state: DocumentReaderState, onMode: (Docum
             Text("Reset zoom", Modifier.padding(start = 8.dp))
         }
         Text("Pinch to zoom. Page text and layout are part of the PDF and cannot be restyled.",
+            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+        Text("Bookmarks are available in Saved. Text search, highlights and notes are not available for PDFs.",
             style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
     }
 }

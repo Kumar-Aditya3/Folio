@@ -550,11 +550,24 @@ function folioLandEl(el){
   var tt=Math.min(maxPage(),Math.floor(col/COLS));
   posFrac=maxPage()>0?tt/maxPage():0;page=tt;setScroll(false);body.style.opacity='1';report();
 }
+${ReaderFindDom.js}
 window.__folioSeekTo=function(t){
   navigationVersion++;userActed=true;
   // A paged document holds exactly one chapter, so the host's "c:<chapterId>|" scope carries
   // no information here — and left on the string it parses as the paragraph number.
   var str=String(t);if(str.indexOf('c:')===0){var bar=str.indexOf('|');if(bar>0)str=str.substring(bar+1);}
+  if(str.indexOf('q:')===0){
+    var sep=str.indexOf(':',2),occurrence=parseInt(str.substring(2,sep),10)||0,query=str.substring(sep+1);
+    var found=folioFindOccurrence(kids.length?kids:[strip],query,occurrence);
+    if(found){
+      // Desktop continuation slices duplicate source text. Rebuild their marks, then choose
+      // the copy whose matching glyphs are actually inside a page, not the clipped original.
+      if(DESKTOP){layout();found=desktopTargetCopy(document.querySelectorAll('[data-folio-find="start"]'));}
+      if(found)folioLandEl(found);
+    }
+    setTimeout(function(){document.title=folioFindMessage(query,occurrence,!!found);},0);
+    return;
+  }
   var parts=str.split(':'),isH=parts[0]==='h',f=parseFloat(isH?parts[3]:parts[2]);
   var el=folioTargetEl(str);
   if(el){folioLandEl(el);return;}

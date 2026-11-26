@@ -15,7 +15,7 @@ fun SettingsThemesScreen(navModel: FolioNavModelImpl, onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         runCatching { navModel.globalSettings = navModel.graph.settingsRepository.getGlobalSettings() }
     }
-    SettingsCategoryScaffold(title = "Themes", onBack = onBack, materialPreviewSettings = navModel.globalSettings) {
+    SettingsCategoryScaffold(title = "Themes", onBack = onBack) {
         GeneralSettingsPanel(
             settings = navModel.globalSettings,
             onSettingsChange = { navModel.updateSettings(it) },

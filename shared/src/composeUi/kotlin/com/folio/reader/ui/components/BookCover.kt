@@ -33,6 +33,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.reader.ui.theme.FolioTheme
+import com.folio.reader.ui.theme.LocalMaterialPreferences
+import com.folio.reader.ui.theme.studioLightSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -202,7 +204,8 @@ fun BookCover(
         failed = decoded == null
     }
 
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+    val studioLight = if (LocalMaterialPreferences.current.enabled) rememberCoverLight(coverPath) else null
+    Box(modifier = modifier.studioLightSource(studioLight), contentAlignment = Alignment.Center) {
         val current = bitmap
         // Covers fade in over 260ms instead of popping: a grid of eight covers
         // snapping in at different moments reads as jank, while a short fade reads

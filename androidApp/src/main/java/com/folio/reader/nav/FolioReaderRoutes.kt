@@ -177,6 +177,7 @@ private fun ReaderRouteContent(
     val searchQuery by viewModel.searchQuery.collectAsState(initial = "")
     val searchResults by viewModel.searchResults.collectAsState(initial = emptyList())
     val searching by viewModel.isSearching.collectAsState(initial = false)
+    val searchFailure by viewModel.searchFailure.collectAsState(initial = null)
     // Whether there is an index to echo against. Resolved once; the action stays dark until it is
     // true, so the reader is never offered a feature that can only answer "nothing".
     val canEcho = remember { mutableStateOf(false) }
@@ -304,6 +305,7 @@ private fun ReaderRouteContent(
         searchQuery = searchQuery,
         searchResults = searchResults,
         searching = searching,
+        searchFailure = searchFailure,
         onSearchQueryChange = { viewModel.updateSearchQuery(it) },
         onCloseSearch = { viewModel.closeSearch() },
         onOpenEcho = { echoBookId, spine, frac -> viewModel.closeBook { onOpenEcho(echoBookId, spine, frac) } },
@@ -444,7 +446,7 @@ fun DocumentReaderRoute(
 fun SearchRoute(
     navModel: FolioNavModelImpl,
     onBack: () -> Unit,
-    onOpenReader: (String, Int?, Float?) -> Unit,
+    onOpenReader: (com.folio.reader.ui.search.BookHit) -> Unit,
     contentBookId: String? = null,
 ) {
     val graph = navModel.graph
@@ -469,9 +471,7 @@ fun SearchRoute(
         uiState = navModel.searchUiState,
         semanticSearchRepository = graph.semanticSearchRepository,
         onResultClick = { hit ->
-            val target = hit.spineIndex.takeIf { it >= 0 }
-            val frac = hit.startFraction.takeIf { it >= 0f }
-            books.firstOrNull { it.id == hit.book.id }?.let { onOpenReader(it.id, target, frac) }
+            if (books.any { it.id == hit.book.id }) onOpenReader(hit)
         }
     )
 }
@@ -482,7 +482,8 @@ fun BookDetailRoute(
     bookId: String,
     onBack: () -> Unit,
     onStartReading: () -> Unit,
-    onOpenTags: () -> Unit
+    onOpenTags: () -> Unit,
+    onOpenPassage: (com.folio.reader.model.ReaderPassageTarget) -> Unit,
 ) {
     val graph = navModel.graph
     val activity = navModel.activity
@@ -516,6 +517,7 @@ fun BookDetailRoute(
         viewModel = viewModel,
         onBackPress = onBack,
         onStartReading = onStartReading,
+        onOpenPassage = onOpenPassage,
         onDeleteClick = {
             activity.appScope.launch(Dispatchers.IO) {
                 kotlinx.coroutines.withContext(Dispatchers.Main) { graph.narration.forgetBook(bookId) }

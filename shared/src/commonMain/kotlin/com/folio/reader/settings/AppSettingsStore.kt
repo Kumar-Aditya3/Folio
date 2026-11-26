@@ -33,6 +33,6 @@ class AppSettingsStore {
     val current: ReaderSettings get() = _state.value
 
     fun publish(settings: ReaderSettings) {
-        _state.value = settings
+        _state.value = settings.migrateMaterialBackground()
     }
 }

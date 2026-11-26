@@ -107,6 +107,11 @@ class MangaLibraryViewModel(
         ?: kotlinx.coroutines.flow.MutableStateFlow(0)
 
     val query = MutableStateFlow("")
+    // Remote requests follow the submitted title; library filtering stays instant.
+    val sourceSearchQuery = MutableStateFlow("")
+    fun submitSourceSearch() {
+        sourceSearchQuery.value = query.value.trim()
+    }
     val searchActive = MutableStateFlow(false)
     /** One query shared by both scopes so the text survives library/source switches. */
     val searchScope = MutableStateFlow(MangaSearchScope.LIBRARY)

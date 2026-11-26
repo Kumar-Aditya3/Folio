@@ -29,7 +29,9 @@ import com.folio.reader.ui.theme.FolioSection
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.MotionKey
+import com.folio.reader.ui.theme.LocalMotion
 import com.folio.reader.ui.theme.rememberMotionAnimation
+import com.folio.reader.ui.theme.rememberMotionEnabled
 import com.folio.reader.ui.theme.rememberMotionSpec
 
 /**
@@ -157,6 +159,8 @@ fun FolioNavHost(
             val navPushSpec = rememberMotionAnimation<Float>(MotionKey.NavPush)
             // The slides are offsets, not alphas, so they take their own spec instance.
             val navSlide = rememberMotionAnimation<IntOffset>(MotionKey.NavPush)
+            val navPopSlide = rememberMotionAnimation<IntOffset>(MotionKey.NavPop)
+            val spatialMotion = rememberMotionEnabled() && !LocalMotion.current.reduced
             val navPopSpec = rememberMotionAnimation<Float>(MotionKey.NavPop)
             val tabMorphSpec = rememberMotionAnimation<Float>(MotionKey.TabDissolve)
             val tabMorphMs = rememberMotionSpec(MotionKey.TabDissolve).durationMs.toInt()
@@ -179,7 +183,7 @@ fun FolioNavHost(
                     // cover still flies (clipped below the masthead — see sharedElementOrNoop). The
                     // outgoing tab is invisible from frame 0 (exit below), so nothing bleeds.
                     if (isTabMorph()) fadeIn(tabMorphSpec, initialAlpha = 1f)
-                    else fadeIn(navPushSpec) + slideInHorizontally(navSlide) { it / 24 }
+                    else fadeIn(navPushSpec) + slideInHorizontally(navSlide) { if (spatialMotion) it / 24 else 0 }
                 },
                 exitTransition = {
                     // Outgoing tab drops to fully transparent on the *first* frame and stays there
@@ -191,18 +195,18 @@ fun FolioNavHost(
                         // The outgoing screen leaves on the *exit* row, not on a hand-rolled
                         // `motionFast + 60` — that sum was recomputed in this file and in
                         // DesignSystemTest, and is now one value in the motion table.
-                        fadeOut(navPopSpec) + slideOutHorizontally(navSlide) { -it / 40 }
+                        fadeOut(navPopSpec) + slideOutHorizontally(navPopSlide) { if (spatialMotion) -it / 40 else 0 }
                     }
                 },
                 popEnterTransition = {
                     if (isTabMorph()) fadeIn(tabMorphSpec, initialAlpha = 1f)
-                    else fadeIn(navPushSpec) + slideInHorizontally(navSlide) { -it / 40 }
+                    else fadeIn(navPushSpec) + slideInHorizontally(navSlide) { if (spatialMotion) -it / 40 else 0 }
                 },
                 popExitTransition = {
                     if (isTabMorph()) {
                         fadeOut(keyframes { durationMillis = tabMorphMs; 0f at 0 })
                     } else {
-                        fadeOut(navPopSpec) + slideOutHorizontally(navSlide) { it / 24 }
+                        fadeOut(navPopSpec) + slideOutHorizontally(navPopSlide) { if (spatialMotion) it / 24 else 0 }
                     }
                 }
             ) {
@@ -217,11 +221,7 @@ fun FolioNavHost(
                     FolioSharedElementScope(this) {
                         navModel.libraryContent(
                             onOpenReader = { bookId -> navController.navigate(FolioDestination.reader(bookId)) },
-                            onOpenReaderAt = { bookId, spine, frac ->
-                                navController.navigate(
-                                    FolioDestination.reader(bookId, spine, frac?.let { (it * 1000).toInt() })
-                                )
-                            },
+                            onOpenReaderAt = { hit -> navController.navigate(FolioDestination.reader(hit)) },
                             onOpenDocument = { documentId ->
                                 navController.navigate(FolioDestination.documentReader(documentId))
                             },
@@ -294,9 +294,7 @@ fun FolioNavHost(
                     val targetHighlightId = entry.arguments?.getString(FolioNavArgs.HL)?.takeIf { it.isNotBlank() }
                     val targetLocator = entry.arguments?.getString(FolioNavArgs.LOC)?.takeIf { it.isNotBlank() }
                     val returnToSource = remember(entry) {
-                        val origin = navController.previousBackStackEntry?.destination?.route
-                        targetHighlightId != null || targetLocator != null ||
-                            origin in setOf(FolioRoutes.QUOTES, FolioRoutes.REVISIT, FolioRoutes.TAGS) || origin?.startsWith("reader/") == true
+                        navController.previousBackStackEntry != null
                     }
                     // §17: the reader is a morph destination too. A cover tapped on a
                     // shelf lands here as the plate the first chapter starts under, so
@@ -310,8 +308,8 @@ fun FolioNavHost(
                             targetFraction = targetFraction,
                             targetHighlightId = targetHighlightId,
                             targetLocator = targetLocator,
-                            // Back from the reader lands on the **Library**, whichever tab it
-                            // was opened from — including Home. See [popToTab].
+                            // Preserve the actual source, including its search/filter state.
+                            // A cold deep link without a source falls back to Library.
                             onBack = {
                                 if (!returnToSource || !navController.popBackStack()) navController.popToTab(FolioRoutes.LIBRARY)
                             },
@@ -371,7 +369,8 @@ fun FolioNavHost(
                                 bookId = bookId,
                                 onBack = { navController.popBackStack() },
                                 onStartReading = { navController.navigate(FolioDestination.reader(bookId)) },
-                                onOpenTags = { navController.navigate(FolioRoutes.TAGS) }
+                                onOpenTags = { navController.navigate(FolioRoutes.TAGS) },
+                                onOpenPassage = { target -> navController.navigate(FolioDestination.reader(target)) },
                             )
                         }
                     }
@@ -381,11 +380,7 @@ fun FolioNavHost(
                     FolioSection(FolioTheme.colors.accentDiscovery) {
                         navModel.searchContent(
                             onBack = { navController.popBackStack() },
-                            onOpenReader = { bookId, spine, frac ->
-                                navController.navigate(
-                                    FolioDestination.reader(bookId, spine, frac?.let { (it * 1000).toInt() })
-                                )
-                            }
+                            onOpenReader = { hit -> navController.navigate(FolioDestination.reader(hit)) },
                         )
                     }
                 }
@@ -410,11 +405,7 @@ fun FolioNavHost(
                     FolioSection(FolioTheme.colors.accentDiscovery) {
                         navModel.searchContent(
                             onBack = { navController.popBackStack() },
-                            onOpenReader = { bookId, spine, frac ->
-                                navController.navigate(
-                                    FolioDestination.reader(bookId, spine, frac?.let { (it * 1000).toInt() })
-                                )
-                            },
+                            onOpenReader = { hit -> navController.navigate(FolioDestination.reader(hit)) },
                             contentBookId = entry.arguments?.getString(FolioNavArgs.BOOK_ID),
                         )
                     }

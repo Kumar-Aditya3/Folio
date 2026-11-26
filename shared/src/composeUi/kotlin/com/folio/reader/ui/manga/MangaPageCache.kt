@@ -15,11 +15,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +39,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import com.folio.reader.ui.components.decodePageImage
@@ -124,17 +128,19 @@ internal fun ReaderPage(
     val cacheKey = viewModel.pageKey(index)
     var bitmap by remember(cacheKey) { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember(cacheKey) { mutableStateOf(false) }
+    var attempt by remember(cacheKey) { mutableIntStateOf(0) }
+    val pageNumber = (cacheKey.substringAfterLast(':').toIntOrNull() ?: index) + 1
 
-    LaunchedEffect(cacheKey) {
+    LaunchedEffect(viewModel, cacheKey, attempt) {
+        failed = false
         pageCacheGet(cacheKey)?.let {
             bitmap = it
             return@LaunchedEffect
         }
-        val bytes = viewModel.resolvePageImage(index)
-        if (bytes == null) {
-            failed = true
-        } else {
-            val decoded = withContext(Dispatchers.IO) { decodePageImage(bytes, targetWidthPx) }
+        try {
+            val bytes = if (attempt > 0) viewModel.retryPageImage(cacheKey)
+                else viewModel.indexForPageKey(cacheKey)?.let { viewModel.resolvePageImage(it) }
+            val decoded = bytes?.let { withContext(Dispatchers.IO) { decodePageImage(it, targetWidthPx) } }
             if (decoded == null) {
                 failed = true
             } else {
@@ -142,6 +148,10 @@ internal fun ReaderPage(
                 if (decoded.height > 0) pageAspectPut(cacheKey, decoded.width.toFloat() / decoded.height)
                 bitmap = decoded
             }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            failed = true
         }
     }
 
@@ -242,7 +252,7 @@ internal fun ReaderPage(
         when {
             bitmap != null -> Image(
                 bitmap = bitmap!!,
-                contentDescription = null,
+                contentDescription = "Page $pageNumber",
                 modifier = Modifier
                     .let { m ->
                         if (zoomable) m.graphicsLayer {
@@ -259,10 +269,14 @@ internal fun ReaderPage(
             failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Filled.Warning, contentDescription = null, tint = Color.White.copy(alpha = 0.7f))
                 Text(
-                    "Page failed to load",
+                    "Page $pageNumber failed to load",
                     color = Color.White.copy(alpha = 0.7f),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                TextButton(onClick = { failed = false; attempt++ },
+                    modifier = Modifier.semantics { contentDescription = "Retry page $pageNumber" }) {
+                    Text("Retry", color = Color.White)
+                }
             }
             else -> CircularProgressIndicator(color = Color.White.copy(alpha = 0.8f))
         }

@@ -218,7 +218,10 @@ class JdbcDocumentRepository(private val db: Database) : DocumentRepository {
         sectionCount = (rs.getObject("section_count") as? Number)?.toInt(),
         importedAt = Instant.fromEpochMilliseconds(rs.getLong("imported_at")),
         updatedAt = Instant.fromEpochMilliseconds(rs.getLong("updated_at")),
-        lastOpenedAt = (rs.getObject("last_opened_at") as? Number)?.toLong()?.let(Instant::fromEpochMilliseconds),
+        // SQLDroid's getObject reads SQLite integers through Cursor.getInt, truncating
+        // epoch milliseconds to 32 bits. Read the full timestamp and preserve SQL NULL.
+        lastOpenedAt = rs.getLong("last_opened_at").takeUnless { rs.wasNull() }
+            ?.let(Instant::fromEpochMilliseconds),
         normalizedProgress = rs.getDouble("normalized_progress").coerceIn(0.0, 1.0)
     )
 
@@ -1743,6 +1746,31 @@ class JdbcSearchRepository(private val db: Database) : SearchRepository {
             block = { fts.getChapterTexts(bookId) },
             fallback = { like.getChapterTexts(bookId) }
         )
+
+    override suspend fun findInBook(bookId: String, query: String): BookFindResult {
+        if (normalizeFindText(query).isEmpty()) return BookFindResult(emptyList(), 0)
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        // Both FTS and fallback tables store content. Stream one chapter at a time rather
+        // than retaining a whole book (or asking FTS to interpret punctuation as syntax).
+        return db.withConnection { conn ->
+            conn.prepareStatement("SELECT chapter_id, spine_index, title, content FROM search_index WHERE book_id = ? ORDER BY spine_index").use { stmt ->
+                stmt.setString(1, bookId)
+                stmt.executeQuery().use { rows ->
+                    var indexed = 0
+                    val matches = mutableListOf<SearchResult>()
+                    while (rows.next()) {
+                        if (job?.isActive == false) throw kotlinx.coroutines.CancellationException()
+                        indexed++
+                        if (matches.size <= BOOK_FIND_LIMIT) matches += literalChapterMatches(bookId,
+                            ChapterIndexEntry(rows.getString("chapter_id"), rows.getInt("spine_index"),
+                                rows.getString("title").orEmpty(), rows.getString("content").orEmpty()),
+                            query, BOOK_FIND_LIMIT + 1 - matches.size)
+                    }
+                    BookFindResult(matches.take(BOOK_FIND_LIMIT), indexed, matches.size > BOOK_FIND_LIMIT)
+                }
+            }
+        }
+    }
 }
 
 // ---------- Settings ----------

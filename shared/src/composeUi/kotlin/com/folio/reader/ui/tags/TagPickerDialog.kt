@@ -2,6 +2,7 @@ package com.folio.reader.ui.tags
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.folio.reader.ui.components.FolioDialog
 import com.folio.reader.model.Tag
@@ -58,11 +60,11 @@ internal fun TagPickerDialog(
                 )
             } else {
                 LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    items(tags, key = { it.id }) { tag ->
+                    items(tags.sortedBy { it.name.lowercase() }, key = { it.id }) { tag ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
+                                .toggleable(value = tag.id in selected, role = Role.Checkbox) {
                                     selected =
                                         if (tag.id in selected) selected - tag.id else selected + tag.id
                                 }
@@ -85,13 +87,13 @@ internal fun TagPickerDialog(
                             Text(
                                 text = tag.name,
                                 style = FolioTheme.typography.bodyMedium,
-                                color = FolioTheme.colors.onSurface
+                                color = FolioTheme.colors.onSurface,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
             }
-        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -103,4 +105,5 @@ internal fun TagPickerDialog(
             Spacer(Modifier.width(8.dp))
             TextButton(onClick = { onSave(selected) }) { Text("Save") }
         }
+    }
 }

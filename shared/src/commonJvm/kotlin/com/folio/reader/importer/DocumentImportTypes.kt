@@ -47,6 +47,20 @@ val IncomingContentResult.isNewImport: Boolean
     get() = this is IncomingContentResult.ImportedBook ||
         this is IncomingContentResult.ImportedDocument
 
+/** Includes files that could not be copied into the import batch. */
+fun importResultSummary(results: List<IncomingContentResult>, unreadableFiles: Int = 0): String {
+    val books = results.count { it is IncomingContentResult.ImportedBook }
+    val documents = results.count { it is IncomingContentResult.ImportedDocument }
+    val duplicates = results.count { it.isAlreadyInLibrary }
+    val failures = results.size - books - documents - duplicates + unreadableFiles.coerceAtLeast(0)
+    return buildList {
+        if (books > 0) add("Books: $books added")
+        if (documents > 0) add("Documents: $documents added")
+        if (duplicates > 0) add("Already in library: $duplicates")
+        if (failures > 0) add("Could not import: $failures")
+    }.joinToString(". ").ifEmpty { "No files imported" }
+}
+
 typealias ImportResult = IncomingContentResult
 
 internal open class ImportFailure(message: String) : Exception(message)

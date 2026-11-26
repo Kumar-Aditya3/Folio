@@ -17,6 +17,17 @@ internal class ReaderPageNavigator {
 
 internal val LocalReaderPageNavigator = staticCompositionLocalOf<ReaderPageNavigator?> { null }
 
+/** Result from actual rendered-text Find, not from the search index's approximate location. */
+internal val LocalReaderFindResult = staticCompositionLocalOf<((query: String, occurrence: Int, found: Boolean) -> Unit)?> { null }
+
+internal fun readerFindMessage(message: String): Triple<String, Int, Boolean>? {
+    val parts = message.split(':', limit = 5)
+    if (parts.size != 5 || parts[0] != "folio-find" || parts[2] !in setOf("found", "missing")) return null
+    val occurrence = parts[3].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+    val query = runCatching { java.net.URLDecoder.decode(parts[4], "UTF-8") }.getOrNull() ?: return null
+    return Triple(query, occurrence, parts[2] == "found")
+}
+
 /**
  * Platform HTML surface. Android uses WebView so EPUB CSS and resources are
  * interpreted by a browser. Desktop uses the embedded JCEF Chromium runtime.

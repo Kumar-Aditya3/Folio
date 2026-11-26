@@ -82,6 +82,7 @@ fun MangaBrowseScreen(
     onBack: () -> Unit,
 ) {
     val sources by viewModel.visibleSources.collectAsState()
+    val lastBrowsedSourceId by viewModel.lastBrowsedSourceId.collectAsState()
     val allSources by viewModel.sources.collectAsState()
     val availableLanguages by viewModel.availableLanguages.collectAsState()
     val enabledLanguages by viewModel.sourceLanguages.collectAsState()
@@ -111,11 +112,11 @@ fun MangaBrowseScreen(
     var furniturePx by remember { mutableStateOf(0) }
     val topInset = barInset + with(LocalDensity.current) { furniturePx.toDp() }
 
-    if (searchActive) {
-        LaunchedEffect(searchActive, queryText) {
-            kotlinx.coroutines.delay(350)
-            val trimmed = queryText.trim()
-            viewModel.globalSearch(if (trimmed.length >= 2) trimmed else "")
+    val submitSearch: () -> Unit = {
+        val trimmed = queryText.trim()
+        if (trimmed.isEmpty() || trimmed.length >= 2) {
+            queryText = trimmed
+            viewModel.globalSearch(trimmed)
         }
     }
 
@@ -135,17 +136,24 @@ fun MangaBrowseScreen(
                 verticalArrangement = Arrangement.spacedBy(FolioTokens.space3),
             ) {
                 val finished = globalResults.count { !it.loading }
+                val failed = globalResults.count { !it.loading && it.error != null }
                 item { MangaChallengePrompt() }
                 item {
                     Text(
                         when {
-                            preparing && globalResults.isEmpty() -> "Preparing sources…"
-                            finished < globalResults.size -> "Searching ${finished + 1}/${globalResults.size}…"
-                            else -> "${globalResults.sumOf { it.items.size }} results from ${globalResults.count { it.items.isNotEmpty() }} sources"
+                             preparing && globalResults.isEmpty() -> "Preparing installed sources..."
+                             finished < globalResults.size -> "$finished of ${globalResults.size} sources checked"
+                             globalResults.isNotEmpty() && failed == globalResults.size -> "Could not search any source"
+                             else -> "${globalResults.sumOf { it.items.size }} results from ${globalResults.count { it.items.isNotEmpty() }} sources"
                         },
                         style = FolioTheme.typography.labelSmall,
                         color = FolioTheme.colors.onSurfaceVariant,
                     )
+                    if (failed > 0) {
+                        Text("$failed sources could not be searched. Results from other sources are kept.",
+                            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.error)
+                        TextButton(onClick = { viewModel.retryGlobalSearch() }) { Text("Retry search") }
+                    }
                 }
                 globalResultsOrdered.forEach { result ->
                     item(key = "global-${result.source.id}") {
@@ -189,21 +197,31 @@ fun MangaBrowseScreen(
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 item { MangaChallengePrompt() }
-                val local = sources.filter { it.isLocal }
+                val recent = sources.firstOrNull { it.id == lastBrowsedSourceId }
+                if (recent != null) {
+                    item(key = "recent-heading") { BrowseGroupHeading("Last browsed", first = true) }
+                    item(key = "src-${recent.id}") {
+                        FolioHubGroupItem(true, true) {
+                            SourceRow(recent, last = true, onClick = { onOpenSource(recent, "") })
+                        }
+                    }
+                }
+                val remainingSources = sources.filterNot { it.id == recent?.id }
+                val local = remainingSources.filter { it.isLocal }
                 if (local.isNotEmpty()) {
-                    item(key = "local-heading") { BrowseGroupHeading("On this device", first = true) }
+                    item(key = "local-heading") { BrowseGroupHeading("On this device", first = recent == null) }
                     itemsIndexed(local, key = { _, source -> "src-${source.id}" }) { index, source ->
                         FolioHubGroupItem(index == 0, index == local.lastIndex) {
                             SourceRow(source, last = index == local.lastIndex, onClick = { onOpenSource(source, "") })
                         }
                     }
                 }
-                val grouped = sources.filterNot { it.isLocal }.groupBy { it.lang.lowercase() }.toList()
+                val grouped = remainingSources.filterNot { it.isLocal }.groupBy { it.lang.lowercase() }.toList()
                     .sortedWith(compareByDescending<Pair<String, List<MangaSourceInfo>>> { it.first == "en" }
                         .thenBy { languageLabel(it.first) })
                 grouped.forEachIndexed { groupIndex, (lang, entries) ->
                     val group = entries.sortedBy { it.name.lowercase() }
-                    item(key = "hdr-$lang") { BrowseGroupHeading(languageLabel(lang), first = local.isEmpty() && groupIndex == 0) }
+                    item(key = "hdr-$lang") { BrowseGroupHeading(languageLabel(lang), first = recent == null && local.isEmpty() && groupIndex == 0) }
                     itemsIndexed(group, key = { _, source -> "src-${source.id}" }) { index, source ->
                         FolioHubGroupItem(index == 0, index == group.lastIndex) {
                             SourceRow(source, last = index == group.lastIndex, onClick = { onOpenSource(source, "") })
@@ -256,9 +274,12 @@ fun MangaBrowseScreen(
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             },
             actions = {
-                IconButton(onClick = { viewModel.toggleSearch() }) {
+                IconButton(onClick = {
+                    viewModel.toggleSearch()
+                    if (!searchActive && globalQuery.isNotBlank()) viewModel.globalSearch(globalQuery)
+                }) {
                     Icon(if (searchActive) Icons.Filled.Close else Icons.Filled.Search,
-                        contentDescription = if (searchActive) "Close search" else "Search all sources")
+                        contentDescription = if (searchActive) "Close search" else "Search installed sources")
                 }
                 if (availableLanguages.isNotEmpty() || viewModel.supportsExtensions) {
                     // The language filter is what keeps one site from filling the list
@@ -314,10 +335,28 @@ fun MangaBrowseScreen(
                 }
             },
             rail = {
-                Box(Modifier.fillMaxWidth().onSizeChanged { furniturePx = it.height }) {
-                    if (searchActive) Box(Modifier.fillMaxWidth().padding(horizontal = FolioTokens.gutter, vertical = 12.dp)) {
-                        FolioSearchField(queryText, { queryText = it }, "Search all sources", Modifier.fillMaxWidth())
+                Column(Modifier.fillMaxWidth().onSizeChanged { furniturePx = it.height }
+                    .padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space1)) {
+                    if (searchActive) {
+                        FolioSearchField(queryText, { queryText = it }, "Search installed sources", Modifier.fillMaxWidth(),
+                            onSubmit = submitSearch)
+                        Text(
+                            when {
+                                queryText.trim().length == 1 -> "Enter at least 2 characters, then press Search."
+                                globalQuery.isNotBlank() -> "Results for: $globalQuery"
+                                else -> "Press Search to search titles. The source directory is below."
+                            },
+                            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
+                            modifier = Modifier.padding(top = FolioTokens.space1),
+                        )
                     }
+                    Text(
+                        if (searchActive && globalQuery.isNotBlank()) "Current search: ${globalResults.size} sources"
+                        else "${sources.size} installed sources / " +
+                            if (sources.size == allSources.size) "all available languages" else "language filter applied",
+                        style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = FolioTokens.space1),
+                    )
                 }
             },
         )

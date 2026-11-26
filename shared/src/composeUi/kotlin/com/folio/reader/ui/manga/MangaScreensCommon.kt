@@ -81,7 +81,7 @@ internal fun SourceSearchResults(
     if (query.isBlank()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
-                "Search every installed source at once.\nResults appear as each source answers.",
+                "Search installed sources in your selected languages.\nLibrary categories and filters do not apply.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = FolioTheme.colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -91,6 +91,7 @@ internal fun SourceSearchResults(
     }
 
     val finished = globalResults.count { !it.loading }
+    val failed = globalResults.count { !it.loading && it.error != null }
     val totalItems = globalResults.sumOf { it.items.size }
     LazyColumn(
         state = listState,
@@ -99,13 +100,16 @@ internal fun SourceSearchResults(
         verticalArrangement = Arrangement.spacedBy(FolioTokens.space3),
     ) {
         item {
+            Text("Results for \"$query\"", style = FolioTheme.typography.labelMedium,
+                color = FolioTheme.colors.onSurfaceVariant)
             // Issue 4: the one progress line on this screen, directly on the field. Same
             // ground the shelf captions take — the page's own lower ramp at under half
             // strength, dissolved at both ends, full width so it has no side edge.
             Text(
                 when {
                     preparing && globalResults.isEmpty() -> "Preparing sources…"
-                    finished < globalResults.size -> "Searching ${finished + 1}/${globalResults.size}…"
+                    finished < globalResults.size -> "$finished/${globalResults.size} sources finished. $failed failed."
+                    failed > 0 -> "$totalItems results. $failed/${globalResults.size} sources failed."
                     else -> "$totalItems results from ${globalResults.count { it.items.isNotEmpty() }} sources"
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -115,10 +119,13 @@ internal fun SourceSearchResults(
                     .folioTypeGround()
                     .padding(vertical = FolioTokens.space1),
             )
+            if (failed > 0 || (!preparing && globalResults.isEmpty())) {
+                androidx.compose.material3.TextButton(onClick = viewModel::retryGlobalSearch) { Text("Retry unavailable sources") }
+            }
         }
         globalResultsOrdered.forEach { result ->
             item(key = "global-${result.source.id}") {
-                Box(Modifier.animateItem()) {
+                Box {
                     GlobalSourceSection(
                         result = result,
                         viewModel = viewModel,
@@ -146,7 +153,16 @@ internal fun SourceSearchResults(
             item {
                 com.folio.reader.ui.components.EmptyState(
                     icon = Icons.Filled.Search,
-                    headline = "No results across your sources"
+                    headline = when {
+                        globalResults.isEmpty() -> "No installed sources ready"
+                        failed == globalResults.size -> "Sources could not be searched"
+                        else -> "No matches in the sources that answered"
+                    },
+                    body = when {
+                        globalResults.isEmpty() -> "Check installed extensions and selected languages, then retry."
+                        failed > 0 -> "$failed sources failed. This is not a complete search of your sources."
+                        else -> "Try a different title. This searches source catalogs, not chapter text."
+                    },
                 )
             }
         }
@@ -194,10 +210,13 @@ internal fun GlobalSourceSection(
                             color = FolioTheme.colors.onSurfaceVariant,
                         )
                     }
+                } else if (result.items.isEmpty()) {
+                    Text("No matches in this source", style = FolioTheme.typography.bodySmall,
+                        color = FolioTheme.colors.onSurfaceVariant)
                 } else LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(FolioTokens.space2),
                 ) {
-                    items(result.items, key = { it.url + it.title }) { item ->
+                    items(result.items, key = { it.url }) { item ->
                         Column(
                             modifier = Modifier
                                 .width(FolioTokens.coverRailWidth)

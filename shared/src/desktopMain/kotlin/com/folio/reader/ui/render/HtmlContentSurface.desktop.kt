@@ -106,6 +106,7 @@ actual fun HtmlContentSurface(
     callbacks.onSelectionChanged = onSelectionChanged
     callbacks.onSelectionBounds = onSelectionBounds
     callbacks.onContentReady = onContentReady
+    callbacks.onFindResult = LocalReaderFindResult.current
 
     val resolver by rememberUpdatedState(onResolveResource)
     val positionState by rememberUpdatedState(position)
@@ -416,6 +417,7 @@ private class SurfaceCallbacks {
     @Volatile var onLoadError: (String) -> Unit = {}
     /** Fired on the main frame's first onLoadEnd — the chapter's real first paint. */
     @Volatile var onContentReady: () -> Unit = {}
+    @Volatile var onFindResult: ((String, Int, Boolean) -> Unit)? = null
 }
 
 /**
@@ -506,6 +508,10 @@ private class JcefSession private constructor(
                 if (t.startsWith("folio-op:") && documentGate.ready) {
                     val nonce = t.removePrefix("folio-op:").substringBefore(':').toLongOrNull()
                     if (nonce != null) pendingOperations.remove(nonce)?.invoke()
+                    return@titleDelivery
+                }
+                if (t.startsWith("folio-find:") && documentGate.ready) {
+                    readerFindMessage(t)?.let { callbacks.onFindResult?.invoke(it.first, it.second, it.third) }
                     return@titleDelivery
                 }
                 if (!documentGate.ready || !documentGate.active) return@titleDelivery

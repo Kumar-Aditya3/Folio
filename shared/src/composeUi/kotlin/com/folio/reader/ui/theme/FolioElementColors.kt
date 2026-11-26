@@ -30,10 +30,12 @@ data class FolioElementColors(
 
 internal fun elementColorsFor(colors: FolioColors): FolioElementColors {
     val dark = luminanceOf(colors.background) < .5f
-    val reference = colors.referenceSurface
+    val paper = materialStock(colors.paperSurface, .34f)
+    val reference = materialStock(colors.referenceSurface, .18f)
+    val chrome = materialGlass(colors.chromeSurface, colors.secondaryAccent)
     val selection = lerp(reference, colors.primary, if (dark) .20f else .12f)
     val inset = lerp(reference, colors.background, if (dark) .36f else .28f)
-    val surfaces = listOf(colors.paperSurface, reference, inset, colors.chromeSurface, selection)
+    val surfaces = listOf(paper, reference, inset, chrome, selection)
     // Pair existing ink roles to every material they are used on. This also supports
     // custom palettes without assuming their authored planes share one luminance.
     fun inkForAll(requested: Color): Color = surfaces.fold(requested) { ink, fill ->
@@ -44,10 +46,10 @@ internal fun elementColorsFor(colors: FolioColors): FolioElementColors {
     val navigation = (if (oklabChroma(colors.primary) < .008f) colors.primary
         else fillForm(colors.primary)).copy(alpha = .76f)
     return FolioElementColors(
-        paper = colors.paperSurface,
+        paper = paper,
         reference = reference,
         inset = inset,
-        chrome = colors.chromeSurface,
+        chrome = chrome,
         action = colors.primary,
         onAction = legibleOn(colors.onPrimary, colors.primary, ink),
         actionInk = legibleOn(colors.primary, reference, ink),
@@ -55,8 +57,8 @@ internal fun elementColorsFor(colors: FolioColors): FolioElementColors {
         onSelection = legibleOn(colors.primary, selection, ink),
         navigationSelection = navigation,
         onNavigationSelection = legibleOn(colors.onPrimary,
-            navigation.compositeOver(colors.chromeSurface), ink),
-        feature = lerp(colors.paperSurface, colors.primary, if (dark) .13f else .07f),
+            navigation.compositeOver(chrome), ink),
+        feature = lerp(paper, colors.primary, if (dark) .10f else .055f),
         ink = ink,
         mutedInk = inkForAll(colors.onSurfaceVariant),
         border = lerp(reference, ink, if (dark) .22f else .18f),

@@ -139,13 +139,13 @@ internal interface DesktopReaderChrome {
 internal fun Modifier.readerIsland(
     shape: Shape = FolioSoftShape(FolioTokens.radiusReaderIsland),
 ): Modifier {
-    return this.folioReaderGlass(shape, FolioTheme.readerVeilAlpha)
+    return this.folioReaderGlass(com.folio.reader.ui.theme.rememberStudioShape(shape), FolioTheme.readerVeilAlpha)
 }
 
 /** Same quiet material as Settings, controlled by the reader's own opacity preference. */
 @Composable
 internal fun Modifier.readerSettingsSheet(shape: Shape): Modifier =
-    this.folioReaderGlass(shape, fillAlpha = FolioTheme.readerPanelVeilAlpha)
+    this.folioReaderGlass(com.folio.reader.ui.theme.rememberStudioShape(shape), fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha))
 
 /** Paint a thin instrument strip inside the full-size action targets. */
 @Composable

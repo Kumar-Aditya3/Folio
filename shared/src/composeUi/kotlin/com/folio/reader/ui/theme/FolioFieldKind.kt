@@ -75,6 +75,14 @@ enum class FolioFieldKind {
     StaticMeshGradient,
     /** A still radial gradient wash (no motion). */
     StaticRadialGradient,
+    WindowShadows,
+    FlutedGlass,
+    EmbossedPaper,
+    Chladni,
+    PrismaticLight,
+    GlassCaustics,
+    InterferenceArcs,
+    Eclipse,
 }
 
 /**
@@ -122,20 +130,28 @@ fun FolioFieldKind.displayName(): String = when (this) {
     FolioFieldKind.PulsingBorder -> "Pulsing Border"
     FolioFieldKind.StaticMeshGradient -> "Static Mesh"
     FolioFieldKind.StaticRadialGradient -> "Static Radial"
+    FolioFieldKind.WindowShadows -> "Window Shadows"
+    FolioFieldKind.FlutedGlass -> "Fluted Glass"
+    FolioFieldKind.EmbossedPaper -> "Embossed Paper"
+    FolioFieldKind.Chladni -> "Chladni Patterns"
+    FolioFieldKind.PrismaticLight -> "Prismatic Light"
+    FolioFieldKind.GlassCaustics -> "Glass Caustics"
+    FolioFieldKind.InterferenceArcs -> "Interference Arcs"
+    FolioFieldKind.Eclipse -> "Eclipse"
 }
 
 /** A one-line description of each family's motion/character for the detailed picker rows. */
 fun FolioFieldKind.describe(): String = when (this) {
     FolioFieldKind.GrainGradient -> "Soft light drifting under canvas grain"
-    FolioFieldKind.Warp -> "Silk folds bending through flowing colour"
+    FolioFieldKind.Warp -> "Broad silk folds with soft, coordinated motion"
     FolioFieldKind.Dithering -> "Darkroom silver-halide dither"
     FolioFieldKind.Swirl -> "Aurora curtains over ice strata"
     FolioFieldKind.DotOrbit -> "Petals orbiting on the wind"
-    FolioFieldKind.Metaballs -> "Glazed droplets merging and separating"
+    FolioFieldKind.Metaballs -> "Sculpted spheres with gentle joins and soft reflections"
     FolioFieldKind.Voronoi -> "Drifting stained-glass facets with fine seams"
     FolioFieldKind.GodRays -> "Volumetric sun-shafts, low source"
     FolioFieldKind.MeshGradient -> "Rich colour pools weaving through one another"
-    FolioFieldKind.SmokeRing -> "A lit smoke torus curling and breathing"
+    FolioFieldKind.SmokeRing -> "An airy wreath of smoke drifting through soft light"
     FolioFieldKind.ColorPanels -> "Crisp matte colour panes gliding across the screen"
     FolioFieldKind.DotGrid -> "A quiet breathing dot grid"
     FolioFieldKind.NeuroNoise -> "Neural filaments branching"
@@ -144,13 +160,21 @@ fun FolioFieldKind.describe(): String = when (this) {
     FolioFieldKind.Spiral -> "Pearlescent ribbons winding into a quiet vortex"
     FolioFieldKind.Waves -> "Layered wave ribbons with travelling crests"
     FolioFieldKind.Water -> "Refracted colour under crossing caustic light"
-    FolioFieldKind.LiquidMetal -> "Deforming mercury with polished light reflections"
+    FolioFieldKind.LiquidMetal -> "Satin metal with shallow folds and travelling studio light"
     FolioFieldKind.Heatmap -> "Moving thermal pools with luminous contour lines"
     FolioFieldKind.GemSmoke -> "Faceted gemstone smoke"
     FolioFieldKind.HalftoneDots -> "Printed halftone dot screen"
     FolioFieldKind.PulsingBorder -> "Bloom breathing at the edges"
     FolioFieldKind.StaticMeshGradient -> "A still mesh-gradient poster"
     FolioFieldKind.StaticRadialGradient -> "A still radial wash"
+    FolioFieldKind.WindowShadows -> "Colored window light with drifting, angled shadows"
+    FolioFieldKind.FlutedGlass -> "Flowing color and moving highlights through glass lenses"
+    FolioFieldKind.EmbossedPaper -> "Soft paper folds rolling beneath a grazing light"
+    FolioFieldKind.Chladni -> "Flowing grains tracing continuously evolving nodal patterns"
+    FolioFieldKind.PrismaticLight -> "A broad travelling beam with a narrow color split"
+    FolioFieldKind.GlassCaustics -> "Soft crossing concentrations of moving light"
+    FolioFieldKind.InterferenceArcs -> "Fine arcs forming slowly travelling interference bands"
+    FolioFieldKind.Eclipse -> "Rigid discs revealing an orbiting luminous crescent"
 }
 
 /**
@@ -196,7 +220,10 @@ const val FOLIO_FIELD_PLAIN = "PLAIN"
  * resolves per-theme-first — so the per-pack entries older builds wrote are honoured again rather
  * than ignored.
  */
-const val FOLIO_FIELD_GLOBAL_KEY = "__global_field__"
+const val FOLIO_FIELD_GLOBAL_KEY = com.folio.reader.settings.GLOBAL_FIELD_OVERRIDE_KEY
+
+internal fun FolioFieldKind.materialBackground(): com.folio.reader.settings.MaterialBackground? =
+    com.folio.reader.settings.MaterialBackground.entries.firstOrNull { it.fieldToken == name }
 
 /**
  * Resolves the effective [FolioFieldChoice] from the user's [overrides] map.

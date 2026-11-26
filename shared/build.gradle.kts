@@ -87,10 +87,8 @@ kotlin {
                 implementation(libs.okhttp)
                 implementation(libs.okhttp.brotli)
                 implementation(libs.okhttp.zstd)
-                // Conscrypt TLS provider — installed first at app startup so handshakes
-                // and chain validation run on a modern BoringSSL stack rather than the
-                // device's (possibly outdated) platform provider. Mitigates "Trust anchor
-                // for certification path not found" / handshake failures from sources.
+                // Compatibility TLS provider for Android 7–9 only; modern Android
+                // keeps its platform provider so WebView shares its certificate types.
                 implementation(libs.conscrypt.android)
                 // Extensions' inline parseAs() links kotlinx.serialization.json.okio
                 // (decodeFromBufferedSource); the host must bundle it or they crash on

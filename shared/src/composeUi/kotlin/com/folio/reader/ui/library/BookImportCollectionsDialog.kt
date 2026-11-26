@@ -56,13 +56,13 @@ fun BookImportCollectionsDialog(
     onDismiss: () -> Unit
 ) {
     LibraryAssignmentDialog(
-        title = "Add to collections",
+        title = "Choose book collections",
         choices = collections.map { it.id to it.name },
         initialSelected = collections.firstOrNull { it.id == Collection.MAIN_ID }
             ?.let { setOf(it.id) } ?: emptySet(),
         kind = "collection",
-        description = if (bookCount == 1) "Where should the imported book go?"
-            else "Where should the $bookCount imported books go?",
+        description = if (bookCount == 1) "One book was added to Books. Choose its collections."
+            else "$bookCount books were added to Books. Choose their collections.",
         onCreate = onCreate,
         onConfirm = onSave,
         onDismiss = onDismiss,

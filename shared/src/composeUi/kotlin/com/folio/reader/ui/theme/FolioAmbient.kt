@@ -262,7 +262,9 @@ internal fun rememberSlowPhases(
     tickMs: Long = SLOW_MOTION_TICK_MS,
 ): State<List<Float>> {
     val phases = remember(periodsMs, tickMs) { mutableStateOf(periodsMs.map { 0f }) }
-    LaunchedEffect(periodsMs, tickMs) {
+    val parked = LocalMotion.current.reduced || !rememberMotionEnabled()
+    LaunchedEffect(periodsMs, tickMs, parked) {
+        if (parked) return@LaunchedEffect
         val tick = tickMs.coerceAtLeast(1L)
         while (true) {
             // `delay` for the spacing and one `withFrameNanos` per tick, not a frame await per
@@ -290,7 +292,7 @@ internal fun rememberSlowPhases(
  */
 @Composable
 fun rememberAmbientLight(): State<FolioAmbient> {
-    if (!rememberMotionEnabled()) {
+    if (!rememberMotionEnabled() || LocalMotion.current.reduced) {
         return remember { mutableStateOf(FolioAmbient.Neutral) }
     }
     val phases = rememberSlowPhases(AMBIENT_PERIODS_MS)

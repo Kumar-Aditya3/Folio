@@ -10,7 +10,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,7 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -128,6 +126,7 @@ import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.LocalFolioBarInset
 import com.folio.reader.ui.theme.LocalFolioDaylight
 import com.folio.reader.ui.theme.LocalFolioPackId
+import com.folio.reader.ui.theme.LocalMotion
 import com.folio.reader.ui.theme.heroWashBorrow
 import com.folio.reader.ui.theme.tameCover
 import com.folio.reader.ui.theme.atmosphere
@@ -139,10 +138,8 @@ import com.folio.reader.ui.theme.rememberFolioPressFocal
 import com.folio.reader.ui.theme.rememberMotionEnabled
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
-import kotlinx.coroutines.launch
 import com.folio.reader.ui.theme.MotionKey
 import com.folio.reader.ui.theme.rememberMotionAnimation
-import com.folio.reader.ui.theme.rememberMotionSpec
 
 /**
  * Home, recomposed as a reading room rather than a dashboard.
@@ -181,9 +178,8 @@ fun HomeScreen(
     topInset: Dp = 0.dp, // the masthead floats over the page; the host sizes the gap
     onOpenReview: ((com.folio.reader.model.ReaderPassageTarget) -> Unit)? = null,
 ) {
-    val motion = rememberMotionEnabled()
-    val deskEntryMotion = rememberMotionSpec(MotionKey.ChartEntry)
-    val deskMotion = motion && deskEntryMotion.durationMs > 0 && deskEntryMotion.intensity > 0f
+    val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
+    val loadedAnimation = rememberMotionAnimation<Float>(MotionKey.ShelfFadeSwap)
     val bottomInset = LocalFolioBarInset.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val deskMinimumHeight = (maxHeight - topInset - bottomInset - 16.dp).coerceIn(420.dp, 760.dp)
@@ -192,7 +188,7 @@ fun HomeScreen(
     // so reduce-motion still swaps instantly.
     Crossfade(
         targetState = state.loaded,
-        animationSpec = if (motion) tween(FolioTokens.motionStandard.toInt()) else snap(),
+        animationSpec = if (motion) loadedAnimation else snap(),
         label = "homeLoaded",
     ) { loaded ->
     when {
@@ -209,15 +205,12 @@ fun HomeScreen(
             }
         else -> {
             val listState = key(state.readingDesk) { rememberLazyListState() }
-            val homeScope = rememberCoroutineScope()
-            // Re-tap on the Home nav item scrolls back to the anchor. Animated
-            // when there is distance to cover; an instant hop when the list is
-            // still composing (firstVisibleItemIndex unknown).
-            LaunchedEffect(listState) {
+            // Re-tap returns to the anchor without animated travel under Reduced.
+            LaunchedEffect(listState, motion) {
                 FolioTabReselect.events.collect { (route, _) ->
                     if (route == "home") {
                         if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                            listState.animateScrollToItem(0)
+                            if (motion) listState.animateScrollToItem(0) else listState.scrollToItem(0)
                         }
                     }
                 }
@@ -248,10 +241,10 @@ fun HomeScreen(
             }
             // The base emission now carries the last-opened manga, so the ranking is already
             // correct on the first frame and the hero never has to be withheld or swapped.
-            val deskItems = remember(readingNow) { revolvingShelfItems(readingNow) }
-            var deskSelectedKey by rememberSaveable(readingNow.firstOrNull()?.shelfKey()) {
+            var deskSelectedKey by rememberSaveable {
                 mutableStateOf<String?>(null)
             }
+            val deskItems = remember(readingNow, deskSelectedKey) { revolvingShelfItems(readingNow, deskSelectedKey) }
             val anchorItem = if (state.readingDesk) {
                 deskItems.firstOrNull { it.shelfKey() == deskSelectedKey } ?: deskItems.firstOrNull()
             } else readingNow.firstOrNull()
@@ -306,16 +299,9 @@ fun HomeScreen(
                     onHeroCollapse(fraction, anchorItem?.title, heroTint ?: fallbackTint)
                 }
             }
-            // One tap contract for both libraries: a book opens in the reader, a
-            // manga opens its last-read chapter, and a manga with no chapter yet
-            // opens its detail screen instead of failing silently.
+            // Secondary book shelves keep their details entry. The desk's primary action resumes.
             val openItem: (ReadingNowItem) -> Unit = { item ->
                 when (item.kind) {
-                    // A tapped book cover opens its detail page, never the reader
-                    // directly — the same rule the library shelf follows, so a cover
-                    // means the same thing everywhere it appears. Reading starts from
-                    // detail (tap the cover there). Opening straight into the reader
-                    // from Home was the redundant "start reading on a thumbnail".
                     HomeItemKind.BOOK -> onOpenBookDetail(item.id)
                     HomeItemKind.MANGA -> {
                         val chapter = item.chapterId
@@ -368,9 +354,6 @@ fun HomeScreen(
                             onContinue = {
                                 if (it.kind == HomeItemKind.BOOK) onOpenBook(it.id) else openItem(it)
                             },
-                            onExplore = { homeScope.launch {
-                                if (deskMotion) listState.animateScrollToItem(1) else listState.scrollToItem(1)
-                            } },
                             onOpenLibrary = onOpenLibrary,
                         )
                     } else {

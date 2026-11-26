@@ -59,8 +59,8 @@ import com.folio.reader.ui.theme.FolioTokens
  * Stats' sections, rebuilt as an editorial spread.
  *
  * The through-line: **not every statistic deserves a card.** Lists get hairline
- * rules, figures get type scale, and charts sit in the open field. The bound
- * allocation ledger and rounded fingerprint instrument earn glass of their own.
+ * rules, figures get type scale, and charts sit in the open field. Only the
+ * reading fingerprint earns an instrument surface of its own.
  */
 
 /**
@@ -139,7 +139,7 @@ internal fun WhereYourTimeWentCard(
         // top-down stagger the genre well uses, so the leaderboard reads as one
         // chart drawing itself. The "everything else" tail rides the last slot.
         val barCount = books.size + 1
-        val barEntry = rememberEntryState(books)
+        val barEntry = rememberEntryState("reading-time-allocation")
         books.forEachIndexed { index, entry ->
             if (index > 0) FolioRule()
             val interaction = rememberFolioInteraction()
@@ -282,13 +282,14 @@ internal fun GenresCard(slices: List<TagSlice>) {
         // §13.5: the bars grow from the leading edge on entry in a gentle
         // top-down stagger (chartStagger's growth term). rememberEntryState parks at
         // 1f under reduce-motion, so the bars render at full width immediately.
-        val entry = rememberEntryState(slices)
+        val entry = rememberEntryState("reading-genres")
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(FolioTokens.space2)
         ) {
             slices.forEachIndexed { index, slice ->
-                val hue = hues[index % hues.size]
+                // A tag keeps its series colour when reading time changes its rank.
+                val hue = hues[Math.floorMod(slice.label.hashCode(), hues.size)]
                 val isPeak = slice.minutes >= peak
                 val (growth, _) = chartStagger(entry.value, index, slices.size)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -461,7 +462,7 @@ internal fun HeadlineRow(stats: StatisticsUiState) {
             FolioFigure(stats.streakDays.toString(),
                 unit = if (stats.streakDays == 1) "day" else "days", label = "Streak",
                 caption = "best ${stats.longestStreakDays}", accent = colors.accentStreak,
-                emphasis = FigureScale.Standard, modifier = modifier)
+                emphasis = FigureScale.Quiet, modifier = modifier)
         },
         activeDays = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(FolioTokens.space2)) {

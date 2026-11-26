@@ -73,6 +73,8 @@ import com.folio.reader.ui.components.glassPanel
 import com.folio.reader.ui.components.rememberFolioHeaderState
 import com.folio.reader.ui.components.folioPageWash
 import com.folio.reader.ui.components.folioTypeGround
+import com.folio.reader.ui.components.folioRightClick
+import com.folio.reader.ui.library.FolioSearchField
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.atmosphere
@@ -87,6 +89,7 @@ fun SourceBrowseScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val filterTemplate by viewModel.filterTemplate.collectAsState()
+    val libraryUrls by viewModel.libraryUrls.collectAsState()
     var searchActive by remember { mutableStateOf(viewModel.state.value.query.isNotBlank()) }
     var searchQuery by remember { mutableStateOf(viewModel.state.value.query) }
     var showFilters by remember { mutableStateOf(false) }
@@ -95,6 +98,11 @@ fun SourceBrowseScreen(
     val safeGridIndex = viewModel.gridScrollIndex.coerceAtLeast(0)
     val safeGridOffset = viewModel.gridScrollOffset.coerceAtLeast(0)
     val gridState = remember(viewModel) { LazyGridState(safeGridIndex, safeGridOffset) }
+    val submitSearch: () -> Unit = {
+        searchQuery = searchQuery.trim()
+        viewModel.reload(BrowseMode.POPULAR, searchQuery, state.filters)
+        scope.launch { gridState.scrollToItem(0) }
+    }
     DisposableEffect(viewModel) {
         onDispose {
             viewModel.gridScrollIndex = gridState.firstVisibleItemIndex
@@ -155,7 +163,7 @@ fun SourceBrowseScreen(
                     start = FolioTokens.space3,
                     top = topInset + FolioTokens.space3,
                     end = FolioTokens.space3,
-                    bottom = FolioTokens.space3,
+                    bottom = FolioTokens.spaceMovement + com.folio.reader.ui.theme.LocalFolioBarInset.current,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(FolioTokens.space2),
                 verticalArrangement = Arrangement.spacedBy(FolioTokens.space3),
@@ -163,10 +171,11 @@ fun SourceBrowseScreen(
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                     MangaChallengePrompt(sourceId = viewModel.source.id)
                 }
-                items(state.items, key = { it.url + it.title }) { item ->
+                items(state.items, key = { it.url }) { item ->
                     BrowseGridItem(
                         item = item,
                         viewModel = viewModel,
+                        inLibrary = item.url in libraryUrls,
                         onClick = {
                             scope.launch {
                                 val entry = viewModel.ensureEntry(item)
@@ -175,13 +184,24 @@ fun SourceBrowseScreen(
                         },
                     )
                 }
+                if (state.items.isEmpty() && !state.loading && state.error == null) {
+                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Text("No titles match this search or filter.", style = FolioTheme.typography.bodyMedium,
+                            color = FolioTheme.colors.onSurfaceVariant)
+                    }
+                }
                 if (state.hasNextPage) {
-                    item {
-                        LaunchedEffect(Unit) { viewModel.loadNextPage() }
-                        // The next page arrives as more panes, so the footer is a pane
-                        // rather than a spinner — the grid's rhythm carries on and the
-                        // cell the reader is scrolling toward is already the right size.
-                        FolioCoverPaneSkeleton()
+                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        if (state.error != null) {
+                            Column {
+                                Text(state.error.orEmpty(), style = FolioTheme.typography.bodySmall,
+                                    color = FolioTheme.colors.error)
+                                TextButton(onClick = { viewModel.loadNextPage() }) { Text("Retry next page") }
+                            }
+                        } else {
+                            LaunchedEffect(state.page, state.query, state.filters, state.mode) { viewModel.loadNextPage() }
+                            FolioCoverPaneSkeleton()
+                        }
                     }
                 }
             }
@@ -210,17 +230,13 @@ fun SourceBrowseScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = FolioTokens.space3),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                    FolioSearchField(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Search ${viewModel.source.name}") },
-                        singleLine = true,
+                        placeholder = "Search ${viewModel.source.name}",
+                        onSubmit = submitSearch,
                     )
-                    Spacer(Modifier.width(FolioTokens.space1))
-                    IconButton(onClick = { viewModel.reload(BrowseMode.POPULAR, searchQuery, state.filters) }) {
-                        Icon(Icons.Filled.Check, contentDescription = "Run search")
-                    }
                 }
                 Spacer(Modifier.height(FolioTokens.space1))
             }
@@ -231,26 +247,35 @@ fun SourceBrowseScreen(
             ) {
                 item {
                     FolioChip(
-                        selected = state.mode == BrowseMode.POPULAR && state.query.isBlank(),
-                        onClick = { viewModel.reload(BrowseMode.POPULAR, "", null) },
+                        selected = state.mode == BrowseMode.POPULAR && state.query.isBlank() && state.filters == null,
+                        onClick = { searchQuery = ""; viewModel.reload(BrowseMode.POPULAR, "", null) },
                         label = "Popular",
                     )
                 }
                 if (viewModel.source.supportsLatest) {
                     item {
                         FolioChip(
-                            selected = state.mode == BrowseMode.LATEST && state.query.isBlank(),
-                            onClick = { viewModel.reload(BrowseMode.LATEST, "", null) },
+                            selected = state.mode == BrowseMode.LATEST && state.query.isBlank() && state.filters == null,
+                            onClick = { searchQuery = ""; viewModel.reload(BrowseMode.LATEST, "", null) },
                             label = "Latest",
                         )
                     }
                 }
                 if (state.query.isNotBlank()) {
                     item {
-                        FolioChip(selected = true, onClick = {}, label = "“${state.query}”")
+                        FolioChip(selected = true, onClick = { searchActive = true; searchQuery = state.query }, label = "Search: ${state.query}")
                     }
                 }
+                if (state.filters != null) {
+                    item { FolioChip(true, { showFilters = true }, "Source filters applied") }
+                    item { FolioChip(false, { viewModel.reload(state.mode, state.query, null) }, "Clear filters") }
+                }
             }
+            if (searchActive && searchQuery.trim() != state.query) Text(
+                "Press Search to apply. Results below keep the current search.",
+                style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = FolioTokens.space3, vertical = FolioTokens.space1),
+            )
             Spacer(Modifier.height(FolioTokens.space2))
         }
 
@@ -277,7 +302,7 @@ fun SourceBrowseScreen(
 
     if (showFilters) {
         FilterSheet(
-            template = filterTemplate,
+            template = state.filters ?: filterTemplate,
             onApply = { filters ->
                 showFilters = false
                 viewModel.reload(state.mode, state.query, filters)
@@ -292,33 +317,32 @@ fun SourceBrowseScreen(
 private fun BrowseGridItem(
     item: MangaBrowseItem,
     viewModel: SourceBrowseViewModel,
+    inLibrary: Boolean,
     onClick: () -> Unit,
 ) {
-    var inLibrary by remember(item.url) { mutableStateOf(false) }
-    LaunchedEffect(item.url) { inLibrary = viewModel.isInLibrary(item) }
     val backend = viewModel.backend
     val itemScope = rememberCoroutineScope()
     var pickMangaId by remember { mutableStateOf<String?>(null) }
     var pickInitial by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmRemoval by remember { mutableStateOf(false) }
+    var removalError by remember { mutableStateOf<String?>(null) }
+    val chooseCategories: () -> Unit = {
+        itemScope.launch {
+            val entry = viewModel.ensureEntry(item)
+            pickInitial = viewModel.categoriesFor(entry.id)
+            pickMangaId = entry.id
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = {
-                    itemScope.launch {
-                        if (inLibrary) {
-                            viewModel.removeFromLibrary(item)
-                            inLibrary = false
-                        } else {
-                            val entry = viewModel.ensureEntry(item)
-                            pickInitial = viewModel.categoriesFor(entry.id)
-                            pickMangaId = entry.id
-                        }
-                    }
-                },
-            ),
+                onLongClick = { menuOpen = true },
+            )
+            .folioRightClick { menuOpen = true },
     ) {
         Box(
             modifier = Modifier
@@ -333,14 +357,11 @@ private fun BrowseGridItem(
                 modifier = Modifier.fillMaxSize(),
             )
             if (inLibrary) {
-                Icon(
-                    Icons.Filled.LibraryAddCheck,
-                    contentDescription = "In library",
-                    // §12.3: "already in library" is a progress/ownership cue — it
-                    // reads in accentProgress rather than the generic primary.
-                    tint = FolioTheme.colors.accentProgress,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp),
-                )
+                Box(Modifier.align(Alignment.TopEnd).padding(6.dp)
+                    .background(FolioTheme.colors.surface, RoundedCornerShape(8.dp)).padding(5.dp)) {
+                    Icon(Icons.Filled.LibraryAddCheck, contentDescription = "In library",
+                        tint = FolioTheme.colors.primary, modifier = Modifier.size(18.dp))
+                }
             }
         }
         // Issue 4: the fourth shelf cell, and the one the `folioTypeGround` pass missed.
@@ -362,7 +383,43 @@ private fun BrowseGridItem(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            removalError?.let {
+                Text(it, style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.error)
+            }
         }
+        com.folio.reader.ui.components.FolioMenu(menuOpen, { menuOpen = false }) {
+            DropdownMenuItem(text = { Text("Open series details") }, onClick = { menuOpen = false; onClick() })
+            DropdownMenuItem(
+                text = { Text(if (inLibrary) "Manage categories" else "Add to library") },
+                onClick = { menuOpen = false; chooseCategories() },
+            )
+            if (inLibrary) DropdownMenuItem(
+                text = { Text("Remove from library") },
+                onClick = { menuOpen = false; confirmRemoval = true },
+            )
+        }
+    }
+
+    if (confirmRemoval) {
+        com.folio.reader.ui.components.ConfirmDialog(
+            title = "Remove from library?",
+            message = "Remove '${item.title}' from your library? Downloaded chapters and reading progress will be kept. To also delete downloads, use this series' detail page.",
+            confirmText = "Remove",
+            destructive = true,
+            onConfirm = {
+                itemScope.launch {
+                    try {
+                        viewModel.removeFromLibrary(item)
+                        removalError = null
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        removalError = e.message ?: "Could not remove this series."
+                    }
+                }
+            },
+            onDismiss = { confirmRemoval = false },
+        )
     }
 
     if (pickMangaId != null) {
@@ -373,10 +430,9 @@ private fun BrowseGridItem(
             onCreate = { viewModel.createCategoryNamed(it) },
             onApply = {
                 viewModel.addToLibrary(item, it)
-                inLibrary = true
             },
             onDismiss = { pickMangaId = null },
-            title = "Add to library",
+            title = if (inLibrary) "Manage categories" else "Add to library",
         )
     }
 }

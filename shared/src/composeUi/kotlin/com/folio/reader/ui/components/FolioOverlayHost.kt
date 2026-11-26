@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +30,10 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,16 +49,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import com.folio.reader.ui.theme.FolioGlassTier
 import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioSurfaceContents
@@ -154,9 +169,12 @@ internal class FolioOverlayEntry(
     val onDismiss: (() -> Unit)?,
     val pane: @Composable ColumnScope.() -> Unit,
     val readerMaterial: Boolean = false,
+    val maxWidth: Dp = 420.dp,
+    dismissEnabled: Boolean = true,
 ) {
     var fillAlpha by mutableStateOf(fillAlpha)
     var blurEnabled by mutableStateOf(blurEnabled)
+    var dismissEnabled by mutableStateOf(dismissEnabled)
 }
 
 @Stable
@@ -204,8 +222,10 @@ class FolioOverlayController internal constructor() {
         onDismiss: () -> Unit,
         readerMaterial: Boolean = false,
         anchor: Rect? = null,
+        maxWidth: Dp = 420.dp,
+        dismissEnabled: Boolean = true,
         content: @Composable ColumnScope.() -> Unit,
-    ) = show(FolioOverlayKind.Dialog, anchor, title, fillAlpha, blurEnabled, onDismiss, content, readerMaterial)
+    ) = show(FolioOverlayKind.Dialog, anchor, title, fillAlpha, blurEnabled, onDismiss, content, readerMaterial, maxWidth, dismissEnabled)
 
     /** Show a bottom sheet. */
     fun showSheet(
@@ -226,9 +246,12 @@ class FolioOverlayController internal constructor() {
         onDismiss: () -> Unit,
         content: @Composable ColumnScope.() -> Unit,
         readerMaterial: Boolean,
+        maxWidth: Dp = 420.dp,
+        dismissEnabled: Boolean = true,
     ): Int {
         serial += 1
-        entries = entries + FolioOverlayEntry(serial, kind, anchor, title, fillAlpha, blurEnabled, onDismiss, content, readerMaterial)
+        entries = entries + FolioOverlayEntry(serial, kind, anchor, title, fillAlpha, blurEnabled, onDismiss,
+            content, readerMaterial, maxWidth, dismissEnabled)
         return serial
     }
 
@@ -254,6 +277,16 @@ class FolioOverlayController internal constructor() {
 
     internal fun updateBlurEnabled(token: Int, blurEnabled: Boolean) {
         entries.firstOrNull { it.token == token }?.blurEnabled = blurEnabled
+    }
+
+    internal fun updateDismissEnabled(token: Int, enabled: Boolean) {
+        entries.firstOrNull { it.token == token }?.dismissEnabled = enabled
+    }
+
+    /** User dismissal never tears down a busy editor or a different stack level. */
+    internal fun requestDismiss(token: Int) {
+        val top = entries.lastOrNull() ?: return
+        if (top.token == token && top.dismissEnabled) dismiss(token)
     }
 
     /**
@@ -292,6 +325,11 @@ class FolioOverlayController internal constructor() {
         entries = entries.filterNot { it.token == token }
         entry.onDismiss?.invoke()
     }
+
+    /** Owner-driven removal (Save/Discard/disposal) is not an outside-dismiss request. */
+    internal fun retireDialog(token: Int) {
+        entries = entries.filterNot { it.token == token }
+    }
 }
 
 /**
@@ -319,6 +357,14 @@ fun rememberFolioOverlayController(): FolioOverlayController = remember { FolioO
 @Composable
 fun FolioOverlayHost(modifier: Modifier = Modifier) {
     val controller = LocalFolioOverlay.current ?: return
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun dismissTop() {
+        val entry = controller.entries.lastOrNull() ?: return
+        if (!entry.dismissEnabled) return
+        if (entry.kind != FolioOverlayKind.Menu) { focus.clearFocus(force = true); keyboard?.hide() }
+        controller.requestDismiss(entry.token)
+    }
 
     // ── the exit ──
     //
@@ -355,7 +401,7 @@ fun FolioOverlayHost(modifier: Modifier = Modifier) {
     // the host, so it sits above the shell's own walk in the handler stack and cannot
     // swallow a back that was meant to pop a route. Disabled during the exit so a second
     // back reaches the route rather than being eaten by a pane that is already leaving.
-    FolioBackHandler(enabled = open, onBack = { controller.dismiss() })
+    FolioBackHandler(enabled = open, onBack = ::dismissTop)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // The stack, drawn bottom-up. Each pane owns a scrim and a tap shield. A pane
@@ -380,8 +426,9 @@ fun FolioOverlayHost(modifier: Modifier = Modifier) {
                     } else {
                         FOLIO_OVERLAY_STACKED_SCRIM_ALPHA
                     },
-                    onScrimTap = { controller.dismiss(entry.token) },
+                    onScrimTap = ::dismissTop,
                     animateIn = true,
+                    interactive = index == live.lastIndex,
                 )
             }
         }
@@ -393,6 +440,7 @@ fun FolioOverlayHost(modifier: Modifier = Modifier) {
                 scrimAlpha = FOLIO_OVERLAY_SCRIM_ALPHA,
                 onScrimTap = {},
                 animateIn = false,
+                interactive = false,
                 fade = exit.value,
                 grow = FOLIO_OVERLAY_MENU_ENTER_SCALE +
                     (1f - FOLIO_OVERLAY_MENU_ENTER_SCALE) * exit.value,
@@ -414,6 +462,7 @@ private fun BoxScope.OverlayPaneFrame(
     scrimAlpha: Float,
     onScrimTap: () -> Unit,
     animateIn: Boolean,
+    interactive: Boolean = true,
     fade: Float = 1f,
     grow: Float = 1f,
 ) {
@@ -446,11 +495,20 @@ private fun BoxScope.OverlayPaneFrame(
         }
     }
     val paneAlpha = if (animateIn) fadeAnim.value else fade
-    val paneScale = if (animateIn) growAnim.value else grow
+    val paneScale = if (com.folio.reader.ui.theme.LocalMotion.current.reduced) 1f
+        else if (animateIn) growAnim.value else grow
 
+    val expanding = anchor != null && anchor.width > 0f && anchor.height > 0f &&
+        !com.folio.reader.ui.theme.LocalMotion.current.reduced && rememberMotionEnabled()
+    val reveal = if (expanding) ((paneScale - FOLIO_OVERLAY_MENU_ENTER_SCALE) /
+        (1f - FOLIO_OVERLAY_MENU_ENTER_SCALE)).coerceIn(0f, 1f) else 1f
     val occlude = LocalChromeOccludeSwap.current
     val scrimInteraction = remember { MutableInteractionSource() }
     val paneInteraction = remember { MutableInteractionSource() }
+    val focusRequester = remember(frame.token) { FocusRequester() }
+    LaunchedEffect(frame.token, interactive) {
+        if (interactive) focusRequester.requestFocus()
+    }
 
     BoxWithConstraints(
         modifier = Modifier.matchParentSize(),
@@ -484,7 +542,37 @@ private fun BoxScope.OverlayPaneFrame(
                 )
         )
 
+        val paneMaterial = if (frame.readerMaterial) {
+                Modifier.folioReaderGlass(FolioShapes.card, paneFillAlpha ?: FolioSurfaceOpacity.POPUP_GLASS,
+                    blurEnabled = !occlude && frame.blurEnabled)
+            } else Modifier.folioDataGlass(
+                shape = when (kind) {
+                    FolioOverlayKind.Sheet -> FolioShapes.sheet
+                    else -> FolioShapes.card
+                },
+                // Every hosted pop-up (dialog, menu, sheet) is detached from the user
+                // opacity knobs — a pop-up must not go see-through however transparent the
+                // room's chrome is set — but it is glass, not the lid it shipped as: it
+                // paints at its own designed glass point, just above the panel's blurred
+                // tier, so it reads as the same material as the chrome around it. A caller
+                // may still pin an explicit alpha (the reader's in-reader-controls veil).
+                fillAlpha = paneFillAlpha ?: FolioSurfaceOpacity.POPUP_GLASS,
+                // Shared data-glass diffusion keeps pop-ups in the same material family.
+                // Reader hosts can suppress backdrop capture when it would include an occluded view.
+                overlay = true,
+                blurEnabled = !occlude && frame.blurEnabled,
+            )
+
         val paneModifier = Modifier
+            .focusRequester(focusRequester)
+            .focusProperties {
+                onExit = { if (interactive) cancelFocusChange() }
+            }
+            .focusGroup()
+            .then(if (!interactive) Modifier.clearAndSetSemantics { } else Modifier.semantics {
+                isTraversalGroup = true
+                if (frame.dismissEnabled) dismiss { onScrimTap(); true }
+            })
             .then(
                 when (kind) {
                     // A menu hangs off its trigger: its top-left tracks the anchor's
@@ -553,7 +641,7 @@ private fun BoxScope.OverlayPaneFrame(
                         val maxW = with(density) { maxWidth.toPx().roundToInt() }
                         val maxH = with(density) { available.toPx().roundToInt() }
                         val margin = with(density) { 12.dp.toPx().roundToInt() }
-                        Modifier.widthIn(max = FOLIO_OVERLAY_DIALOG_MAX_WIDTH)
+                        Modifier.widthIn(max = frame.maxWidth)
                             .heightIn(max = available)
                             .layout { measurable, constraints ->
                                 val pane = measurable.measure(constraints)
@@ -564,7 +652,7 @@ private fun BoxScope.OverlayPaneFrame(
                     } else Modifier
                             .imePadding()
                             .padding(FolioTokens.space4)
-                            .widthIn(max = FOLIO_OVERLAY_DIALOG_MAX_WIDTH)
+                            .widthIn(max = frame.maxWidth)
                             // A dialog whose own content is scrollable (a LazyColumn or a
                             // nested verticalScroll — e.g. a source's Filters sheet) would be
                             // measured with infinite max-height by the pane's verticalScroll
@@ -586,8 +674,8 @@ private fun BoxScope.OverlayPaneFrame(
             // and foot respectively, matching where each one enters from.
             .graphicsLayer {
                 this.alpha = paneAlpha
-                scaleX = paneScale
-                scaleY = paneScale
+                scaleX = if (expanding) 1f else paneScale
+                scaleY = if (expanding) 1f else paneScale
                 transformOrigin = when (kind) {
                     FolioOverlayKind.Menu -> TransformOrigin(0f, frame.originY)
                     FolioOverlayKind.Dialog -> TransformOrigin(0.5f, if (anchor == null) 0.5f else frame.originY)
@@ -600,26 +688,7 @@ private fun BoxScope.OverlayPaneFrame(
                 indication = null,
                 onClick = {},
             )
-            .then(if (frame.readerMaterial) {
-                Modifier.folioReaderGlass(FolioShapes.card, paneFillAlpha ?: FolioSurfaceOpacity.POPUP_GLASS,
-                    blurEnabled = !occlude && frame.blurEnabled)
-            } else Modifier.folioDataGlass(
-                shape = when (kind) {
-                    FolioOverlayKind.Sheet -> FolioShapes.sheet
-                    else -> FolioShapes.card
-                },
-                // Every hosted pop-up (dialog, menu, sheet) is detached from the user
-                // opacity knobs — a pop-up must not go see-through however transparent the
-                // room's chrome is set — but it is glass, not the lid it shipped as: it
-                // paints at its own designed glass point, just above the panel's blurred
-                // tier, so it reads as the same material as the chrome around it. A caller
-                // may still pin an explicit alpha (the reader's in-reader-controls veil).
-                fillAlpha = paneFillAlpha ?: FolioSurfaceOpacity.POPUP_GLASS,
-                // Shared data-glass diffusion keeps pop-ups in the same material family.
-                // Reader hosts can suppress backdrop capture when it would include an occluded view.
-                overlay = true,
-                blurEnabled = !occlude && frame.blurEnabled,
-            ))
+
             .then(
                 if (title != null) {
                     Modifier.semantics { paneTitle = title }
@@ -655,30 +724,24 @@ private fun BoxScope.OverlayPaneFrame(
             } else {
                 Modifier
             }
-            Column(
-                paneModifier
-                    .then(contentInset)
-                    .then(Modifier.verticalScroll(rememberScrollState())),
-            ) {
+            FolioExpandingPane(anchor = if (expanding) anchor else null, progress = reveal,
+                material = paneMaterial, modifier = paneModifier) {
+            Column(contentInset.verticalScroll(rememberScrollState())) {
                 // A pane's title is drawn *here*, not by the caller: it is part of the pane's
                 // furniture (it also becomes the accessibility `paneTitle` above), so a caller that
                 // passes one gets it without also having to remember to render it.
                 if (title != null) {
-                    Text(
-                        text = title,
-                        style = FolioTheme.typography.titleSmall,
-                        color = FolioTheme.colors.onSurface,
+                    if (frame.readerMaterial && kind == FolioOverlayKind.Dialog) OverlayTitle(title,
+                        onDismiss = onScrimTap,
+                        dismissEnabled = interactive && frame.dismissEnabled,
+                    ) else Text(title, style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface,
                         modifier = Modifier.padding(
-                            // The dialog pane itself now carries the horizontal inset; a
-                            // second one would indent the title relative to its own rows.
                             start = if (kind == FolioOverlayKind.Dialog) 0.dp else FolioTokens.space3,
                             end = if (kind == FolioOverlayKind.Dialog) 0.dp else FolioTokens.space3,
-                            top = FolioTokens.space2,
-                            bottom = FolioTokens.space1,
-                        ),
-                    )
+                            top = FolioTokens.space2, bottom = FolioTokens.space1))
                 }
                 FolioSuppressibleBackdrop(suppress = !frame.blurEnabled) { pane() }
+            }
             }
         }
     }
@@ -801,6 +864,8 @@ private class FolioOverlayFrame {
     var fillAlpha by mutableStateOf<Float?>(null)
     var blurEnabled by mutableStateOf(true)
     var readerMaterial: Boolean = false
+    var maxWidth: Dp = 420.dp
+    var dismissEnabled: Boolean = true
     var originY: Float = 0f
 
     /** Copy a stack entry's paint state in; called while the entry is still live. */
@@ -813,6 +878,8 @@ private class FolioOverlayFrame {
         fillAlpha = entry.fillAlpha
         blurEnabled = entry.blurEnabled
         readerMaterial = entry.readerMaterial
+        maxWidth = entry.maxWidth
+        dismissEnabled = entry.dismissEnabled
     }
 }
 
@@ -869,13 +936,34 @@ fun FolioDialog(
     fillAlpha: Float? = null,
     readerMaterial: Boolean = false,
     anchor: Rect? = null,
+    maxWidth: Dp = 420.dp,
+    dismissEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val controller = LocalFolioOverlay.current
     val blurEnabled = LocalGlassBackdrop.current != null
+    val dialogWidth = maxWidth
     if (controller == null) {
+        if (!expanded) return
+        if (readerMaterial) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { if (dismissEnabled) onDismissRequest() },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                BoxWithConstraints(Modifier.fillMaxWidth().imePadding().padding(16.dp), contentAlignment = Alignment.Center) {
+                    Column(modifier.widthIn(max = dialogWidth).heightIn(max = maxHeight)
+                        .folioReaderGlass(FolioShapes.card, fillAlpha ?: FolioSurfaceOpacity.POPUP_GLASS, blurEnabled = false)
+                        .semantics { if (title != null) paneTitle = title; isTraversalGroup = true }
+                        .verticalScroll(rememberScrollState()).padding(FolioTokens.space3)) {
+                        if (title != null) OverlayTitle(title, onDismissRequest, dismissEnabled)
+                        content()
+                    }
+                }
+            }
+            return
+        }
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = onDismissRequest,
+            onDismissRequest = { if (dismissEnabled) onDismissRequest() },
             confirmButton = {},
             title = title?.let { t -> { androidx.compose.material3.Text(t) } },
             // `content` wants a ColumnScope receiver (so menu items keep theirs); Material's
@@ -891,24 +979,37 @@ fun FolioDialog(
     LaunchedEffect(expanded) {
         if (expanded) {
             token = controller.showDialog(title = title, fillAlpha = fillAlpha, blurEnabled = blurEnabled, readerMaterial = readerMaterial,
-                anchor = anchor, onDismiss = { currentDismiss() }) {
+                anchor = anchor, maxWidth = maxWidth, dismissEnabled = dismissEnabled, onDismiss = { currentDismiss() }) {
                 currentContent()
             }
         } else if (token != 0) {
-            controller.dismiss(token)
+            controller.retireDialog(token)
             token = 0
         }
     }
     // See FolioMenu: a dialog composed conditionally must close its pane when it leaves.
-    LaunchedEffect(token, fillAlpha, blurEnabled, anchor) {
+    LaunchedEffect(token, fillAlpha, blurEnabled, anchor, dismissEnabled) {
         if (token != 0) {
             if (anchor != null) controller.updateAnchor(token, anchor)
             controller.updateFillAlpha(token, fillAlpha)
             controller.updateBlurEnabled(token, blurEnabled)
+            controller.updateDismissEnabled(token, dismissEnabled)
         }
     }
     DisposableEffect(Unit) {
-        onDispose { if (token != 0) controller.dismiss(token) }
+        onDispose { if (token != 0) controller.retireDialog(token) }
+    }
+}
+
+@Composable
+private fun OverlayTitle(title: String, onDismiss: (() -> Unit)?, dismissEnabled: Boolean,
+    modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(vertical = FolioTokens.space1), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = FolioTheme.typography.titleSmall,
+            color = FolioTheme.colors.onSurface)
+        if (onDismiss != null) IconButton(onClick = onDismiss, enabled = dismissEnabled) {
+            Icon(Icons.Filled.Close, "Close $title", tint = FolioTheme.colors.onSurfaceVariant)
+        }
     }
 }
 

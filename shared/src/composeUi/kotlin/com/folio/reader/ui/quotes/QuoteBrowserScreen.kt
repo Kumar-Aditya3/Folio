@@ -1,18 +1,18 @@
 package com.folio.reader.ui.quotes
-import androidx.compose.material.icons.filled.IosShare
 
 import com.folio.reader.ui.components.*
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -32,21 +34,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Label
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.FormatQuote
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,29 +56,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.reader.model.Tag
 import com.folio.reader.ui.components.EmptyState
-import com.folio.reader.ui.components.FolioCallout
 import com.folio.reader.ui.components.FolioHeaderState
 import com.folio.reader.ui.components.FolioMenu
 import com.folio.reader.ui.components.FolioTopBar
 import com.folio.reader.ui.components.LoadingPlaceholder
 import com.folio.reader.ui.components.folioBackdropSource
-import com.folio.reader.ui.components.folioSunken
 import com.folio.reader.ui.components.folioVeil
 import com.folio.reader.ui.components.rememberFolioHeaderState
 import com.folio.reader.ui.components.folioPageWash
@@ -90,6 +85,8 @@ import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioSurfaceOpacity
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.folioBarTopInset
+import com.folio.reader.ui.theme.MotionKey
+import com.folio.reader.ui.theme.rememberMotionAnimation
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,11 +98,16 @@ fun QuoteBrowserScreen(
     onOpenRelated: ((RelatedPassage) -> Unit)? = null,
 ) {
     var chooseSequence by remember { mutableStateOf(false) }
-    var viewMode by remember { mutableStateOf(QuoteBrowserViewModel.ViewMode.LIST) }
+    var viewMode by rememberSaveable { mutableStateOf(QuoteBrowserViewModel.ViewMode.LIST) }
     var filter by remember { mutableStateOf(QuoteBrowserViewModel.FilterState()) }
     var searchExpanded by remember { mutableStateOf(false) }
     var bookDropdownExpanded by remember { mutableStateOf(false) }
     var tagDropdownExpanded by remember { mutableStateOf(false) }
+    var actionsExpanded by remember { mutableStateOf(false) }
+    var actionsAnchor by remember { mutableStateOf<Rect?>(null) }
+    val focusRequester = remember { FocusRequester() }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     // §16 the in-window overlay layer: each menu pane is placed from its trigger's bounds in
     // window coordinates, so the chip the reader tapped is what the pane hangs off. See FolioMenu.
     var bookMenuAnchor by remember { mutableStateOf<Rect?>(null) }
@@ -127,13 +129,34 @@ fun QuoteBrowserScreen(
     }
 
     val quotesLoading by viewModel.loading.collectAsState(initial = true)
-    val displayItems by viewModel.filteredDisplayItems(filter)
-        .collectAsState(initial = emptyList())
+    val displayFlow = remember(viewModel, filter) { viewModel.filteredDisplayItems(filter) }
+    val displayItems by displayFlow.collectAsState(initial = emptyList())
     if (chooseSequence) com.folio.reader.experience.QuoteSequencePicker(displayItems) { chooseSequence = false }
     // null = the manga-notes flow has not emitted yet (loading); an empty list is a real
     // "no manga notes". Kept distinct so a slow manga source cannot force a false empty state.
-    val mangaItems by viewModel.mangaItems(filter)
-        .collectAsState(initial = null)
+    val mangaFlow = remember(viewModel, filter) { viewModel.mangaItems(filter) }
+    val mangaItems by mangaFlow.collectAsState(initial = null)
+    val hasFilters = filter.bookId != null || filter.tagIds.isNotEmpty() || filter.searchQuery.isNotBlank()
+    val closeSearch: () -> Unit = {
+        searchExpanded = false
+        filter = filter.copy(searchQuery = "")
+        focus.clearFocus()
+        keyboard?.hide()
+    }
+    LaunchedEffect(searchExpanded) {
+        if (searchExpanded) {
+            androidx.compose.runtime.withFrameNanos { }
+            focusRequester.requestFocus()
+        }
+    }
+    val back: () -> Unit = {
+        when {
+            relatedSource != null -> viewModel.closeRelated()
+            searchExpanded -> closeSearch()
+            else -> onBack()
+        }
+    }
+    FolioBackHandler(enabled = relatedSource != null || searchExpanded, onBack = back)
 
     // The app's own masthead, like every other screen.
     //
@@ -182,11 +205,21 @@ fun QuoteBrowserScreen(
                 modifier = Modifier.fillMaxSize().padding(top = topInset),
                 contentAlignment = Alignment.Center
             ) {
-                EmptyState(
-                    icon = Icons.Outlined.FormatQuote,
-                    headline = "No quotes found",
-                    body = "Create highlights in the reader to see them here"
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    EmptyState(
+                        icon = Icons.Outlined.FormatQuote,
+                        headline = when {
+                            !hasFilters -> "Nothing kept yet"
+                            !filter.includesMangaNotes -> "No matching book passages"
+                            else -> "No matching passages or notes"
+                        },
+                        body = if (hasFilters) "Try another search or clear the book and tag filters."
+                            else "Book highlights and your manga notes appear here."
+                    )
+                    if (hasFilters) TextButton(onClick = { filter = QuoteBrowserViewModel.FilterState() }) {
+                        Text("Clear filters")
+                    }
+                }
             }
         }
 
@@ -208,70 +241,58 @@ fun QuoteBrowserScreen(
             // Pinned while search is open, the same contract Library and Extensions keep:
             // a field that folded away mid-query would hide the thing explaining why the
             // list is filtered.
-            collapse = if (searchExpanded) 0f else headerState.collapse,
+            collapse = if (searchExpanded || hasFilters) 0f else headerState.collapse,
             modifier = Modifier.align(Alignment.TopCenter),
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = back) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
             },
             actions = {
-                IconButton(onClick = { chooseSequence = true }) { Icon(Icons.Filled.IosShare, "Export selected quotes") }
-                IconButton(onClick = { searchExpanded = !searchExpanded }) {
-                    Icon(Icons.Filled.Search, contentDescription = "Search")
+                IconButton(onClick = { if (searchExpanded) closeSearch() else searchExpanded = true }) {
+                    Icon(if (searchExpanded) Icons.Filled.Close else Icons.Filled.Search,
+                        contentDescription = if (searchExpanded) "Close search" else "Search passages and notes")
                 }
-                IconButton(
-                    onClick = { viewMode = QuoteBrowserViewModel.ViewMode.GRID },
-                    // Active view mode is otherwise signalled only by tint;
-                    // expose it as a selection state so TalkBack announces it.
-                    modifier = Modifier.semantics {
-                        selected = viewMode == QuoteBrowserViewModel.ViewMode.GRID
-                    },
-                ) {
-                    Icon(
-                        Icons.Filled.GridView,
-                        contentDescription = "Grid view",
-                        tint = if (viewMode == QuoteBrowserViewModel.ViewMode.GRID)
-                            // §12.3: the quotes browser is an annotation
-                            // surface — its active controls carry the
-                            // annotation hue, not the app-wide primary.
-                            FolioTheme.colors.accentAnnotation else FolioTheme.colors.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = { viewMode = QuoteBrowserViewModel.ViewMode.LIST },
-                    modifier = Modifier.semantics {
-                        selected = viewMode == QuoteBrowserViewModel.ViewMode.LIST
-                    },
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.List,
-                        contentDescription = "List view",
-                        tint = if (viewMode == QuoteBrowserViewModel.ViewMode.LIST)
-                            FolioTheme.colors.accentAnnotation else FolioTheme.colors.onSurfaceVariant
-                    )
+                Box {
+                    IconButton(onClick = { actionsExpanded = true },
+                        modifier = Modifier.onGloballyPositioned { actionsAnchor = it.boundsInWindow() }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Passage actions")
+                    }
+                    FolioMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }, anchor = actionsAnchor) {
+                        DropdownMenuItem(text = { Text("Export book passages") }, enabled = displayItems.isNotEmpty(),
+                            onClick = { actionsExpanded = false; chooseSequence = true })
+                    }
                 }
             },
             rail = {
                 Box(modifier = Modifier.onSizeChanged { railPx = it.height }) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         if (searchExpanded) {
-                            OutlinedTextField(
-                                value = filter.searchQuery,
-                                onValueChange = { filter = filter.copy(searchQuery = it) },
+                            com.folio.reader.ui.library.FolioSearchField(
+                                query = filter.searchQuery,
+                                onQueryChange = { filter = filter.copy(searchQuery = it) },
+                                placeholder = "Search passages, notes, titles",
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                placeholder = { Text("Search quotes, notes, books...") },
-                                singleLine = true
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .focusRequester(focusRequester),
                             )
                         }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            FilterChip(
+                                selected = viewMode == QuoteBrowserViewModel.ViewMode.GRID,
+                                onClick = { viewMode = if (viewMode == QuoteBrowserViewModel.ViewMode.LIST)
+                                    QuoteBrowserViewModel.ViewMode.GRID else QuoteBrowserViewModel.ViewMode.LIST },
+                                label = { Text(if (viewMode == QuoteBrowserViewModel.ViewMode.LIST) "Compact" else "Reading") },
+                                modifier = Modifier.semantics { stateDescription = if (viewMode == QuoteBrowserViewModel.ViewMode.LIST)
+                                    "Compact view. Switch to reading view" else "Reading view. Switch to compact view" },
+                            )
                             Box {
                                 FilterChip(
                                     selected = filter.bookId != null,
@@ -284,8 +305,9 @@ fun QuoteBrowserScreen(
                                             Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.width(16.dp).height(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(
-                                                text = filter.bookId?.let { id -> viewModel.allBooks().find { it.id == id }?.title?.take(20) }
+                                                text = filter.bookId?.let { id -> viewModel.allBooks().find { it.id == id }?.title }
                                                     ?: "All books",
+                                                modifier = Modifier.widthIn(max = 180.dp),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -368,6 +390,13 @@ fun QuoteBrowserScreen(
                                 }
                             }
                         }
+                        if (!filter.includesMangaNotes) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("Book passages only. Book and tag filters hide manga notes.",
+                                style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant,
+                                modifier = Modifier.weight(1f))
+                            TextButton(onClick = { filter = filter.copy(bookId = null, tagIds = emptySet()) }) { Text("Clear") }
+                        }
                     }
                 }
             }
@@ -402,7 +431,7 @@ private fun QuoteGrid(
 ) {
     var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 280.dp),
+        columns = GridCells.Adaptive(minSize = 380.dp),
         contentPadding = PaddingValues(
             start = FolioTokens.gutter,
             end = FolioTokens.gutter,
@@ -416,6 +445,9 @@ private fun QuoteGrid(
             .nestedScroll(headerState.nestedScrollConnection)
             .folioBackdropSource().folioPageWash()
     ) {
+        if (items.isNotEmpty()) item(key = "book-passages-heading", span = { GridItemSpan(maxLineSpan) }) {
+            FolioSectionHead(title = "Book passages", eyebrow = "${items.size} kept")
+        }
         items(items, key = { "q:${it.quote.id}" }) { item ->
             QuoteCard(
                 item = item, onQuoteClick = onQuoteClick, onEditTags = onEditTags,
@@ -423,6 +455,9 @@ private fun QuoteGrid(
                 expanded = expandedId == item.quote.id,
                 onExpand = { expandedId = if (expandedId == item.quote.id) null else item.quote.id },
             )
+        }
+        if (mangaItems.isNotEmpty()) item(key = "manga-notes-heading", span = { GridItemSpan(maxLineSpan) }) {
+            FolioSectionHead(title = "Manga notes", eyebrow = "Your own words")
         }
         items(mangaItems, key = { "m:${it.note.id}" }) { item ->
             MangaQuoteCard(item = item, onClick = { onMangaNoteClick(item) })
@@ -441,6 +476,7 @@ private fun QuoteList(
     onEditTags: (QuoteDisplayItem) -> Unit = {},
     onFindRelated: ((QuoteDisplayItem) -> Unit)? = null,
 ) {
+    var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
     LazyColumn(
         contentPadding = PaddingValues(
             start = FolioTokens.gutter,
@@ -454,14 +490,23 @@ private fun QuoteList(
             .nestedScroll(headerState.nestedScrollConnection)
             .folioBackdropSource().folioPageWash()
     ) {
+        if (items.isNotEmpty()) item(key = "book-passages-heading") {
+            FolioSectionHead(title = "Book passages", eyebrow = "${items.size} kept")
+        }
         items(items, key = { "q:${it.quote.id}" }) { item ->
-            QuoteListItem(
+            QuoteCard(
                 item = item, onQuoteClick = onQuoteClick, onEditTags = onEditTags,
                 onFindRelated = onFindRelated,
+                compact = true,
+                expanded = expandedId == item.quote.id,
+                onExpand = { expandedId = if (expandedId == item.quote.id) null else item.quote.id },
             )
         }
+        if (mangaItems.isNotEmpty()) item(key = "manga-notes-heading") {
+            FolioSectionHead(title = "Manga notes", eyebrow = "Your own words")
+        }
         items(mangaItems, key = { "m:${it.note.id}" }) { item ->
-            MangaQuoteCard(item = item, onClick = { onMangaNoteClick(item) })
+            MangaQuoteCard(item = item, onClick = { onMangaNoteClick(item) }, compact = true)
         }
     }
 }
@@ -479,116 +524,51 @@ internal fun QuoteCard(
     onFindRelated: ((QuoteDisplayItem) -> Unit)? = null,
     expanded: Boolean = false,
     onExpand: () -> Unit = {},
+    compact: Boolean = false,
 ) {
-    val accent = FolioTheme.colors.primary
-    val quoteInk = rememberLegibleAccent(accent, background = folioPaperColor())
-    FolioPaperSheet(accent = accent, layered = true) {
-        Row(Modifier.fillMaxWidth().clickable(onClick = onExpand),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            FolioCoverPlate(item.book.coverPath, item.book.title, item.book.displayAuthor, width = 30.dp, small = true, suppressFallbackText = true)
-            Column(Modifier.weight(1f)) {
-                Text(item.book.title, style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface,
+    val accent = FolioTheme.colors.accentAnnotation
+    val fade = rememberMotionAnimation<Float>(MotionKey.ReaderChromeToggle)
+    FolioPaperSheet(accent = accent) {
+        Text("\u201C${item.quote.text}\u201D",
+            style = if (compact) FolioTheme.typography.quote.copy(fontSize = 16.sp, lineHeight = 23.sp) else FolioTheme.typography.quote,
+            color = FolioTheme.colors.onSurface,
+            maxLines = if (expanded) Int.MAX_VALUE else if (compact) 3 else 8, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onExpand)
+                .semantics { stateDescription = if (expanded) "Expanded passage and actions" else "Collapsed passage. Show full text and actions" })
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!compact) FolioCoverPlate(item.book.coverPath, item.book.title, item.book.displayAuthor,
+                width = 28.dp, small = true, suppressFallbackText = true)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(listOf(item.book.title, item.book.displayAuthor).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                item.chapter?.let { Text(it.title, style = FolioTheme.typography.labelSmall,
-                    color = FolioTheme.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                item.chapter?.title?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
-        Text("\u201C${item.quote.text}\u201D", style = FolioTheme.typography.quote, color = quoteInk,
-            maxLines = if (expanded) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onExpand)
-                .semantics { stateDescription = if (expanded) "Expanded quote" else "Collapsed quote" })
-        TextButton(onClick = onExpand) { Text(if (expanded) "Close note" else "Open note & actions") }
-        AnimatedVisibility(expanded) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = { onQuoteClick(item) }) { Text(item.openLabel) }
+            TextButton(onClick = onExpand) { Text(if (expanded) "Less" else if (item.note != null) "Note & actions" else "More") }
+        }
+        AnimatedVisibility(expanded, enter = fadeIn(fade), exit = fadeOut(fade)) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item.note?.let {
                     FolioEyebrow("Your note", accent = accent)
                     Text(it.content, style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface)
                 }
-                if (item.highlight != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                if (item.tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item.tags.forEach { TagChip(it) }
-                    AddTagChip(onClick = { onEditTags(item) })
-                    onFindRelated?.let { find -> RelatedChip(onClick = { find(item) }) }
                 }
-                FolioArtworkScene(FolioArtwork("book:${item.book.id}", item.book.coverPath), Modifier.fillMaxWidth()) {
-                    FolioActionDock("Open passage", item.chapter?.title.orEmpty(), { onQuoteClick(item) },
-                        accent = accent, accessibilityLabel = "Read passage in ${item.book.title}")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (item.highlight != null) TextButton(onClick = { onEditTags(item) }) { Text("Edit tags") }
+                    onFindRelated?.let { find -> TextButton(onClick = { find(item) }) { Text("Related passages") } }
                 }
+                com.folio.reader.experience.QuoteExperienceActions(item)
             }
         }
-
-        com.folio.reader.experience.QuoteExperienceActions(item)
-    }
-}
-
-@Composable
-private fun QuoteListItem(
-    item: QuoteDisplayItem,
-    onQuoteClick: (QuoteDisplayItem) -> Unit,
-    onEditTags: (QuoteDisplayItem) -> Unit = {},
-    onFindRelated: ((QuoteDisplayItem) -> Unit)? = null,
-) {
-    // Compact form: the same leading-rule language as the card form, no box.
-    val quoteInk = rememberLegibleAccent(FolioTheme.colors.primary, background = folioPaperColor())
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onQuoteClick(item) }
-            .folioPaper().padding(horizontal = 14.dp, vertical = 12.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            val highlightColor = FolioTheme.colors.primary
-            Box(
-                modifier = Modifier
-                    .width(2.dp)
-                    .height(72.dp)
-                    .background(highlightColor.copy(alpha = 0.75f), RoundedCornerShape(1.dp))
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "\u201C${item.quote.text}\u201D",
-                    style = FolioTheme.typography.quote.copy(fontSize = 15.sp, lineHeight = 21.sp),
-                    color = quoteInk,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = item.book.title,
-                    style = FolioTheme.typography.labelMedium,
-                    color = FolioTheme.colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                item.chapter?.let { chapter ->
-                    Text(
-                        text = chapter.title,
-                        style = FolioTheme.typography.bodySmall,
-                        color = FolioTheme.colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (item.highlight != null) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        item.tags.take(2).forEach { tag ->
-                            TagChip(tag = tag, compact = true)
-                        }
-                        AddTagChip(compact = true, onClick = { onEditTags(item) })
-                        onFindRelated?.let { find ->
-                            RelatedChip(compact = true, onClick = { find(item) })
-                        }
-                    }
-                }
-            }
-        }
-
-        com.folio.reader.experience.QuoteExperienceActions(item)
     }
 }
 
@@ -604,66 +584,6 @@ private fun TagChip(tag: Tag, compact: Boolean = false) {
             text = tag.name,
             style = if (compact) FolioTheme.typography.labelSmall else FolioTheme.typography.labelMedium,
             color = FolioTheme.colors.onSurface,
-            modifier = Modifier.padding(
-                horizontal = if (compact) 4.dp else 8.dp,
-                vertical = if (compact) 2.dp else 4.dp
-            )
-        )
-    }
-}
-
-/** Inline "+ Tag" affordance on quote cards; opens the shared picker for that highlight. */
-@Composable
-private fun AddTagChip(compact: Boolean = false, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            // A chip on a quote card is an item inside an item: nothing passes behind it
-            // but the ground plane, and there are two of these on *every* card in a
-            // LazyColumn. At the Overlay default each one bought its own full-area Haze
-            // capture-and-blur plus two AGSL passes, per frame — a ten-quote list was
-            // twenty blur nodes for twenty 9dp-radius pills. See FolioGlassTier.
-            .folioVeil(
-                shape = FolioShapes.chip,
-                tier = com.folio.reader.ui.theme.FolioGlassTier.InFlow,
-            )
-            .clip(FolioShapes.chip)
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = "+ Tag",
-            style = if (compact) FolioTheme.typography.labelSmall else FolioTheme.typography.labelMedium,
-            color = FolioTheme.colors.onSurfaceVariant,
-            modifier = Modifier.padding(
-                horizontal = if (compact) 4.dp else 8.dp,
-                vertical = if (compact) 2.dp else 4.dp
-            )
-        )
-    }
-}
-
-/**
- * "More like this" affordance — ML_PLAN Phase 5 #3.
- *
- * Only rendered when a lookup is actually available, so it never appears as a control that
- * cannot do anything. Deliberately worded as a phrase rather than an icon: a bare "sparkle"
- * glyph gives no clue that it searches *by meaning*, which is the whole feature.
- */
-@Composable
-private fun RelatedChip(compact: Boolean = false, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            // In the page's flow, one per quote card — see AddTagChip.
-            .folioVeil(
-                shape = FolioShapes.chip,
-                tier = com.folio.reader.ui.theme.FolioGlassTier.InFlow,
-            )
-            .clip(FolioShapes.chip)
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = "More like this",
-            style = if (compact) FolioTheme.typography.labelSmall else FolioTheme.typography.labelMedium,
-            color = FolioTheme.colors.onSurfaceVariant,
             modifier = Modifier.padding(
                 horizontal = if (compact) 4.dp else 8.dp,
                 vertical = if (compact) 2.dp else 4.dp

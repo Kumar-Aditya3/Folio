@@ -831,17 +831,15 @@ class FolioApplication : Application() {
         com.folio.reader.util.ReaderMemoryBudget.heapMegabytes = memory.memoryClass
         com.folio.reader.util.ReaderMemoryBudget.lowRam = memory.isLowRamDevice
         // ── TLS PROVIDER ───────────────────────────────────────────────────────
-        // Install Conscrypt as the top security provider before any networking
-        // (AppGraph builds NetworkHelper below). Conscrypt is a modern BoringSSL-
-        // backed TLS stack that replaces the device's platform provider, which on
-        // many devices is the root cause of "Trust anchor for certification path
-        // not found" and TLS handshake failures against manga sources. It anchors to
-        // the system trust store, so this does not weaken validation — it only makes
-        // the handshake/chain logic consistent and current. Paired with TlsHelper's
-        // AIA chain-completion, it is Mihon's belt-and-suspenders for source TLS.
-        runCatching {
-            java.security.Security.insertProviderAt(org.conscrypt.Conscrypt.newProvider(), 1)
-        }.onFailure { it.printStackTrace() }
+        // Android 10+ supplies modern TLS itself. Replacing its process-wide X.509
+        // provider also affects WebView: the platform trust manager receives bundled
+        // Conscrypt certificates and can abort in native X509_NAME_print (Android 16).
+        // Keep the compatibility provider only for older devices, before networking.
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            runCatching {
+                java.security.Security.insertProviderAt(org.conscrypt.Conscrypt.newProvider(), 1)
+            }.onFailure { it.printStackTrace() }
+        }
         // ── CRASH REPORTING (§8.4 FOLIO_IMPLEMENTATION_SPEC) ───────────────────
         // Opt-in crash reporting with visible privacy notice; reports contain stack trace + build version.
         runCatching {

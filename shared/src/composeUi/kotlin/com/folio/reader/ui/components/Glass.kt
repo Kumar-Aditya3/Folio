@@ -5,6 +5,9 @@ package com.folio.reader.ui.components
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
 import androidx.compose.runtime.Composable
+import com.folio.reader.ui.theme.LocalMaterialPreferences
+import com.folio.reader.ui.theme.studioGlassFinish
+import com.folio.reader.ui.theme.studioGlassShadow
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
@@ -235,6 +238,7 @@ internal fun Modifier.folioReadingDockGlass(shape: RoundedCornerShape, accent: C
     val canBlur = caps.blur && LocalGlassInFlowGlass.current && backdrop != null
     val fill = com.folio.reader.ui.theme.FolioTheme.surfaceOpacity.panelKnobScale(if (canBlur) .38f else .94f)
     val sheen = com.folio.reader.ui.theme.folioSheenGain()
+    val lamp = com.folio.reader.ui.theme.LocalFolioLight.current ?: com.folio.reader.ui.theme.FolioLight.Default
     val base = if (canBlur && fill < .999f) {
         clip(shape).folioGlassEffect(
             backdrop = requireNotNull(backdrop),
@@ -249,11 +253,14 @@ internal fun Modifier.folioReadingDockGlass(shape: RoundedCornerShape, accent: C
     } else clip(shape).drawWithCache {
         onDrawBehind { drawRect(elements.selection.copy(alpha = fill)) }
     }
-    return base.folioMaterialFinish(shape).drawWithCache {
+    return Modifier.studioGlassShadow(shape).then(base)
+        .then(if (!canBlur || fill >= .999f) Modifier.studioGlassFinish(shape, elements.selection) else Modifier)
+        .folioMaterialFinish(shape).drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val edge = Brush.linearGradient(listOf(colors.onSurface.copy(alpha = .23f),
-            colors.onSurface.copy(alpha = .03f), accent.copy(alpha = .32f)),
-            Offset.Zero, Offset(size.width, size.height))
+            colors.onSurface.copy(alpha = .03f), colors.secondary.copy(alpha = .16f)),
+            Offset(size.width * lamp.sourceX, size.height * lamp.sourceY),
+            Offset(size.width * (1f - lamp.sourceX), size.height * (1f - lamp.sourceY)))
         onDrawBehind { drawOutline(outline, edge, style = Stroke(.8.dp.toPx())) }
     }
 }
@@ -272,7 +279,7 @@ internal fun folioDataGlassPlane(fillAlpha: Float? = null, blurEnabled: Boolean 
 }
 
 @Composable
-internal fun Modifier.folioDataGlass(shape: Shape = FolioMaterialShapes.reference, fillAlpha: Float? = null,
+internal fun Modifier.folioDataGlass(shape: Shape = com.folio.reader.ui.theme.rememberStudioShape(FolioMaterialShapes.reference), fillAlpha: Float? = null,
     overlay: Boolean = false, blurEnabled: Boolean = true, clipEnabled: Boolean = true, drawRim: Boolean = true,
     fillColor: Color? = null): Modifier {
     val caps = LocalGlassCapabilities.current
@@ -286,7 +293,9 @@ internal fun Modifier.folioDataGlass(shape: Shape = FolioMaterialShapes.referenc
         clipped.folioGlassEffect(backdrop, backgroundColor = Color.Transparent,
             // Fade only the captured backdrop, not the content. With the tint above it,
             // uncaptured page transmission is (1 - plane.alpha)^2 rather than zero.
-            alpha = plane.alpha, blurRadius = 12.dp, inputScale = FolioGlassCost.resolve(FolioGlassCost.pane, caps))
+            alpha = plane.alpha,
+            blurRadius = com.folio.reader.ui.theme.opticalRecipe(com.folio.reader.ui.theme.OpticalProfile.PANEL, LocalMaterialPreferences.current).diffusion.dp,
+            inputScale = FolioGlassCost.resolve(FolioGlassCost.pane, caps))
     } else clipped
     return then(blurred).drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
@@ -326,7 +335,7 @@ internal fun Modifier.folioReaderGlass(shape: Shape, fillAlpha: Float, blurEnabl
             drawOutline(outline, light)
             drawOutline(outline, edge, style = Stroke(.75.dp.toPx()))
         }
-    }
+    }.studioGlassFinish(shape, plane, reader = true)
 }
 
 /**
@@ -564,8 +573,18 @@ fun Modifier.folioGlassEffect(
     }
     val motion = rememberMotionEnabled()
     val rounded = shape as? RoundedCornerShape
+    val roomLight = com.folio.reader.ui.theme.LocalFolioLight.current ?: com.folio.reader.ui.theme.FolioLight.Default
+    val lightAlignment = com.folio.reader.ui.theme.opticalLightAlignment(roomLight)
+    val materialPreferences = LocalMaterialPreferences.current
+    val materialEdgeTint = com.folio.reader.ui.theme.LocalMaterialEdgeTint.current
+    val materialDye = com.folio.reader.ui.theme.studioGlassPigment(com.folio.reader.ui.theme.FolioTheme.colors, materialPreferences)
+    val recipe = com.folio.reader.ui.theme.opticalRecipe(when {
+        backdropAlpha < 1f -> com.folio.reader.ui.theme.OpticalProfile.ARTWORK
+        inputScale > FolioGlassCost.pane -> com.folio.reader.ui.theme.OpticalProfile.CONTROL
+        else -> com.folio.reader.ui.theme.OpticalProfile.PANEL
+    }, materialPreferences)
     if (optical && rounded != null) {
-        val material = remember(rounded, backgroundColor, tint, bodyTint, planeTint, alpha, lightGain, inputScale, backdropAlpha) {
+        val material = remember(rounded, backgroundColor, tint, bodyTint, planeTint, alpha, lightGain, recipe, lightAlignment, backdropAlpha, materialPreferences, materialDye, materialEdgeTint) {
             GlassStyle.regular.then {
                 shape(rounded)
                 backgroundColor(backgroundColor)
@@ -575,21 +594,22 @@ fun Modifier.folioGlassEffect(
                 // Surfaces retain full diffusion. Clear decorative glass explicitly
                 // blends a lighter refraction with the room, without an opaque floor.
                 alpha(backdropAlpha.coerceIn(0f, 1f))
-                specularIntensity((0.48f * lightGain).coerceIn(0f, 1f))
-                ambientResponse(0.12f)
-                lightPosition(Alignment.TopStart)
+                val specular = if (!materialPreferences.enabled) .48f else when (materialPreferences.finish) {
+                    com.folio.reader.settings.MaterialFinish.CRYSTAL -> .52f
+                    com.folio.reader.settings.MaterialFinish.SMOKED -> .24f
+                    com.folio.reader.settings.MaterialFinish.OPAL -> .14f
+                }
+                specularIntensity((specular * lightGain).coerceIn(0f, 1f))
+                ambientResponse(if (materialPreferences.enabled && materialPreferences.finish == com.folio.reader.settings.MaterialFinish.OPAL) .24f else .12f)
+                if (materialPreferences.enabled && materialEdgeTint) edgeShadow(materialDye.copy(alpha = (.07f + materialPreferences.depth * .08f) * materialPreferences.color))
+                lightPosition(lightAlignment)
                 // Small controls retain the recognizable bent edge. Larger panels
                 // keep Regular's size-responsive diffusion behind their labels.
-                if (backdropAlpha < 1f) {
-                    optics(refractionStrength = .25f, refractionDisplacement = 3.dp,
-                        blurRadius = 4.dp, depth = .35f, refractionDetailIntensity = 0f)
-                } else if (inputScale > FolioGlassCost.pane) {
-                    optics(refractionStrength = 0.65f, refractionDisplacement = 8.dp,
-                        blurRadius = 12.dp, depth = 0.65f, refractionDetailIntensity = 0f)
-                }
+                optics(refractionStrength = recipe.bend, refractionDisplacement = recipe.displacement.dp,
+                    blurRadius = recipe.diffusion.dp, depth = recipe.depth, refractionDetailIntensity = 0f)
                 interactionLightRadiusFraction(0.85f)
                 hovered { lightingIntensity(0.72f) }
-                pressed { lightingIntensity(0.95f); refractionMultiplier(1.12f) }
+                pressed { lightingIntensity(0.95f); refractionMultiplier(if (materialPreferences.enabled) 1.04f else 1.12f) }
             }
         }
         return hazeGlass(
@@ -597,7 +617,8 @@ fun Modifier.folioGlassEffect(
             style = material,
             performanceMode = performance,
             interactionReducedMotionPolicy = if (motion) GlassReducedMotionPolicy.System else GlassReducedMotionPolicy.Reduced,
-        )
+        ).studioGlassFinish(rounded, if (planeTint.isSpecified) planeTint else backgroundColor,
+            reader = readerSourcesOnly)
     }
     val style = remember(backgroundColor, blurRadius, noiseFactor, alpha, progressive,
         progressiveEndIntensity, progressiveEndY, tint, bodyTint) {

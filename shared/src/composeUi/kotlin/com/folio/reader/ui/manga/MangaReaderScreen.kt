@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,11 +47,11 @@ fun MangaReaderScreen(
     var noteDialogPage by remember { mutableStateOf<Int?>(null) }
     var noteChapterId by remember { mutableStateOf<String?>(null) }
     var editingNote by remember { mutableStateOf<MangaNote?>(null) }
+    var noteDrafts by rememberSaveable(manga.id) { mutableStateOf(hashMapOf<String, String>()) }
     var activeTool by remember { mutableStateOf<ReaderTool?>(null) }
     var previewPage by remember { mutableStateOf<Int?>(null) }
     var returnPage by remember(chapterState?.id) { mutableStateOf<Int?>(null) }
     var pageMessage by remember { mutableStateOf<String?>(null) }
-
     fun seek(page: Int) {
         if (returnPage == null) returnPage = localPage
         viewModel.seekLocal(page)
@@ -117,7 +118,7 @@ fun MangaReaderScreen(
             bookmarked = chapterState?.bookmarked == true, onToggleBookmark = { viewModel.toggleBookmark() },
             onShowNotes = { activeTool = ReaderTool.Saved }, onShowSettings = { activeTool = ReaderTool.Settings },
             onShowPages = { activeTool = ReaderTool.Pages }, onPreview = { previewPage = it },
-            onSeek = ::seek, onBack = onBack)
+            onSeek = ::seek, onBack = { if (activeTool != null) activeTool = null else onBack() })
         if (showControls && pages.isNotEmpty()) FolioStatusBarBand(inkBand = true)
 
         val preview = previewPage
@@ -174,8 +175,15 @@ fun MangaReaderScreen(
             }, onDismiss = { pageActionKey = null })
     }
     noteDialogPage?.let { localIndex ->
+        val key = "${noteChapterId ?: chapterState?.id}:$localIndex:${editingNote?.id.orEmpty()}"
         NoteDialog(localIndex, editingNote,
-            onSave = { content -> viewModel.saveNote(content, localIndex, editingNote, noteChapterId) },
-            onDismiss = { noteDialogPage = null })
+            onSave = { content ->
+                viewModel.saveNote(content, localIndex, editingNote, noteChapterId)
+                noteDrafts = HashMap(noteDrafts).apply { remove(key) }
+            },
+            onDismiss = { noteDialogPage = null }, draft = noteDrafts[key],
+            onDraftChange = { noteDrafts = HashMap(noteDrafts).apply { put(key, it) } },
+            onDiscard = { noteDrafts = HashMap(noteDrafts).apply { remove(key) }; noteDialogPage = null },
+            sourceLabel = "${viewModel.allChapters.value.firstOrNull { it.id == noteChapterId }?.name ?: chapterState?.name.orEmpty()} · Page ${localIndex + 1}")
     }
 }

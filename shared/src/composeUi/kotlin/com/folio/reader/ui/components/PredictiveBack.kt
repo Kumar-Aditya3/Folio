@@ -1,11 +1,14 @@
 package com.folio.reader.ui.components
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.folio.reader.ui.theme.LocalMotion
+import com.folio.reader.ui.theme.rememberMotionEnabled
 
 /**
  * "Living Paper" predictive back — the pushed screen recedes as the back gesture
@@ -19,18 +22,19 @@ import androidx.compose.ui.unit.dp
  *
  * The transform is a small scale-down, a slight downward settle and a fade, with
  * the corners rounding in as it shrinks so it reads as a physical card being set
- * back. All in the layer phase (`graphicsLayer`), so the gesture stays smooth and
- * nothing recomposes per frame. At `progress == 0` the modifier is the identity
- * transform, so a screen at rest is untouched.
+ * back. At rest, under Reduced, or with platform motion disabled this is the
+ * identity transform; only the active full-motion gesture changes the layer.
  *
  * @param progress the gesture progress, 0..1.
  * @param maxCorner the corner radius reached at full progress.
  */
+@Composable
 fun Modifier.folioPredictiveBackScale(
     progress: Float,
     maxCorner: Dp = 32.dp,
 ): Modifier {
-    val p = progress.coerceIn(0f, 1f)
+    val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
+    val p = if (motion && progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
     if (p <= 0f) return this
     // Scale to 92% at full drag — enough to show the page has let go, not so much
     // that it looks thrown away.

@@ -242,21 +242,23 @@ fun DownloadsScreen(
     val titles by viewModel.mangaTitles.collectAsState()
     val chapterNames by viewModel.chapterNames.collectAsState()
     val storageDescription by viewModel.storageDescription.collectAsState()
+    var showStorage by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
+    val finishedCount = queue.count { it.status == com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED }
+    val failedCount = queue.count { it.status == com.folio.reader.manga.MangaDownloadStatus.ERROR }
+    val operationalQueue = remember(queue) {
+        queue.sortedBy { download ->
+            when (download.status) {
+                com.folio.reader.manga.MangaDownloadStatus.DOWNLOADING -> 0
+                com.folio.reader.manga.MangaDownloadStatus.QUEUED -> 1
+                com.folio.reader.manga.MangaDownloadStatus.ERROR -> 2
+                com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED -> 3
+            }
+        }
+    }
 
     val headerState = rememberFolioHeaderState()
-    // The masthead — bar plus the download-location card — overlays the queue rather
-    // than sitting above it, so rows pass under both. The card is glass itself, and
-    // glass only reads as glass once something is moving behind it: a veil over the
-    // page's own flat, unchanging field is indistinguishable from a slightly
-    // different flat field.
-    val barInset = folioBarTopInset()
-    // The card's height is its button plus two lines of type, which no formula
-    // predicts, so it is measured — on the card and not on the whole masthead,
-    // because the bar grows a hairline and a 10dp fade once it collapses and a
-    // padding that tracked them would walk every row up the screen under the
-    // reader's finger.
-    var furniturePx by remember { mutableStateOf(0) }
-    val topInset = barInset + with(LocalDensity.current) { furniturePx.toDp() }
+    val topInset = folioBarTopInset()
 
     Box(Modifier.fillMaxSize()) {
         if (queue.isEmpty()) {
@@ -271,11 +273,11 @@ fun DownloadsScreen(
                 modifier = Modifier.fillMaxSize().padding(top = topInset),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    "No downloads in the queue.",
-                    style = FolioTheme.typography.bodyMedium,
-                    color = FolioTheme.colors.onSurfaceVariant,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(FolioTokens.gutter)) {
+                    Text("No downloads in the queue", style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface)
+                    Text("Queue chapters from a series to read them offline.", style = FolioTheme.typography.bodyMedium,
+                        color = FolioTheme.colors.onSurfaceVariant)
+                }
             }
         } else {
             LazyColumn(
@@ -287,18 +289,28 @@ fun DownloadsScreen(
                     start = FolioTokens.space3,
                     top = topInset + FolioTokens.space3,
                     end = FolioTokens.space3,
-                    bottom = FolioTokens.space3,
+                    bottom = FolioTokens.spaceMovement + com.folio.reader.ui.theme.LocalFolioBarInset.current,
                 ),
                 verticalArrangement = Arrangement.spacedBy(FolioTokens.space2),
             ) {
-                items(queue, key = { it.id }) { download ->
+                item(key = "queue-summary") {
+                    Column(verticalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
+                        com.folio.reader.ui.components.FolioEyebrow("All series")
+                        Text(
+                            "${queue.count { it.status == com.folio.reader.manga.MangaDownloadStatus.DOWNLOADING }} downloading / " +
+                                "${queue.count { it.status == com.folio.reader.manga.MangaDownloadStatus.QUEUED }} queued / " +
+                                "$failedCount failed",
+                            style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface,
+                        )
+                        if (finishedCount + failedCount > 0) Text("$finishedCount completed. Clearing finished entries removes completed and failed rows, not downloaded chapters.",
+                            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                    }
+                }
+                items(operationalQueue, key = { it.id }) { download ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .folioVeil(
-                                RoundedCornerShape(FolioTokens.radiusControl),
-                                tier = com.folio.reader.ui.theme.FolioGlassTier.InFlow,
-                            )
+                            .folioReference(RoundedCornerShape(FolioTokens.radiusControl))
                             .padding(FolioTokens.space3),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -323,7 +335,8 @@ fun DownloadsScreen(
                                 when (download.status) {
                                     com.folio.reader.manga.MangaDownloadStatus.QUEUED -> "Queued"
                                     com.folio.reader.manga.MangaDownloadStatus.DOWNLOADING ->
-                                        "Downloading ${download.downloadedPages}/${download.totalPages}"
+                                        if (download.totalPages > 0) "Downloading ${download.downloadedPages}/${download.totalPages} pages"
+                                        else "Preparing pages..."
                                     com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED -> "Downloaded"
                                     com.folio.reader.manga.MangaDownloadStatus.ERROR ->
                                         download.error?.takeIf { it.isNotBlank() }?.let { "Failed · $it" } ?: "Failed"
@@ -351,58 +364,10 @@ fun DownloadsScreen(
                         }
                         if (download.status != com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED) {
                             IconButton(onClick = { viewModel.cancel(download.id) }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Cancel", tint = FolioTheme.colors.error)
+                                Icon(Icons.Filled.Close, contentDescription = "Cancel download of ${chapterNames[download.chapterId] ?: "this chapter"}", tint = FolioTheme.colors.error)
                             }
                         }
                     }
-                }
-            }
-        }
-
-        // The furniture the screen hangs under the masthead, overlaid with it so the
-        // queue still runs behind the glass. Its measured height is what the queue's
-        // top padding clears.
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(top = barInset)
-                .onSizeChanged { furniturePx = it.height },
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = FolioTokens.space3, vertical = FolioTokens.space2)
-                    .folioVeil(
-                        RoundedCornerShape(FolioTokens.radiusControl),
-                        tier = com.folio.reader.ui.theme.FolioGlassTier.InFlow,
-                    )
-                    .padding(horizontal = FolioTokens.space3, vertical = FolioTokens.space2),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Filled.Folder,
-                    contentDescription = null,
-                    tint = FolioTheme.colors.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(FolioTokens.space3))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Download location",
-                        style = FolioTheme.typography.labelSmall,
-                        color = FolioTheme.colors.onSurfaceVariant,
-                    )
-                    Text(
-                        storageDescription,
-                        style = FolioTheme.typography.bodySmall,
-                        color = FolioTheme.colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                TextButton(onClick = onPickLocation) {
-                    Text("Change", style = FolioTheme.typography.labelMedium)
                 }
             }
         }
@@ -416,11 +381,33 @@ fun DownloadsScreen(
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
             },
             actions = {
-                // A sweep icon reads as "clean up"; the previous ✕ looked like "close screen".
-                IconButton(onClick = { viewModel.clearFinished() }) {
-                    Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear finished")
+                IconButton(onClick = { showStorage = true }) {
+                    Icon(Icons.Filled.Folder, contentDescription = "Download storage location")
+                }
+                Box {
+                    IconButton(onClick = { moreOpen = true }) { Icon(Icons.Filled.MoreVert, "Download queue actions") }
+                    com.folio.reader.ui.components.FolioMenu(moreOpen, { moreOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Clear completed and failed (${finishedCount + failedCount})") },
+                            enabled = finishedCount + failedCount > 0,
+                            leadingIcon = { Icon(Icons.Filled.DeleteSweep, null) },
+                            onClick = { moreOpen = false; viewModel.clearFinished() },
+                        )
+                    }
                 }
             },
         )
+    }
+
+    if (showStorage) com.folio.reader.ui.components.FolioDialog(
+        expanded = true, onDismissRequest = { showStorage = false }, title = "Download storage",
+    ) {
+        Text(storageDescription, style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface)
+        Text("Used for downloaded chapters from all series.", style = FolioTheme.typography.bodySmall,
+            color = FolioTheme.colors.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { showStorage = false }) { Text("Close") }
+            TextButton(onClick = { showStorage = false; onPickLocation() }) { Text("Change location") }
+        }
     }
 }

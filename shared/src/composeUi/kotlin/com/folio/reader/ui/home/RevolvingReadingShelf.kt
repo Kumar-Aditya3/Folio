@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
@@ -24,7 +22,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,21 +48,18 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.font.FontFamily
 import com.folio.reader.manga.MangaBackend
 import com.folio.reader.ui.components.FolioCoverPlate
 import com.folio.reader.ui.components.FolioGlassScene
 import com.folio.reader.ui.components.FolioSharedKeys
+import com.folio.reader.ui.components.LocalTabMorphActive
 import com.folio.reader.ui.components.sharedElementOrNoop
-import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
+import com.folio.reader.ui.theme.LocalMotion
 import com.folio.reader.ui.theme.MotionKey
 import com.folio.reader.ui.theme.rememberMotionEnabled
 import com.folio.reader.ui.theme.rememberMotionSpec
@@ -79,19 +73,21 @@ internal fun RevolvingReadingShelf(
     controller: RevolvingShelfState,
     backend: MangaBackend?,
     onSelected: (ReadingNowItem) -> Unit,
-    onOpenDetails: (ReadingNowItem) -> Unit,
+    onContinue: (ReadingNowItem) -> Unit,
+    activeKey: String? = items.getOrNull(controller.settledIndex)?.shelfKey(),
 ) {
     if (items.isEmpty()) return
+    val tabMorphActive = LocalTabMorphActive.current
     val selectedIndex = controller.selectedIndex
     val latestItems by rememberUpdatedState(items)
     val latestSelected by rememberUpdatedState(onSelected)
     LaunchedEffect(controller) {
-        snapshotFlow { controller.selectedIndex }.distinctUntilChanged().collect { index ->
+        snapshotFlow { controller.settledIndex }.distinctUntilChanged().collect { index ->
             latestItems.getOrNull(index)?.let(latestSelected)
         }
     }
     val spec = rememberMotionSpec(MotionKey.ReadingShelfTurn)
-    val animated = rememberMotionEnabled() && spec.durationMs > 0 && spec.intensity > 0f
+    val animated = rememberMotionEnabled() && !LocalMotion.current.reduced && spec.durationMs > 0 && spec.intensity > 0f
     // Settle to the resting pose on the first composition, animation or not. The shelf's
     // `position` starts at the carousel's neutral offset and only reaches `selectedIndex` by
     // easing there, so the *front* card — the one that carries the cover's shared-element key —
@@ -100,7 +96,6 @@ internal fun RevolvingReadingShelf(
     // snap to wherever the card finally stopped: the sideways hop at the end of the flight.
     // Snapping first means the target is already still when the cover arrives.
     LaunchedEffect(controller) { controller.snapToNearest() }
-    val colors = FolioTheme.colors
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
     val density = LocalDensity.current
 
@@ -109,8 +104,7 @@ internal fun RevolvingReadingShelf(
             val widthPx = with(density) { maxWidth.toPx() }
             val coverWidth = (maxWidth * .50f).coerceAtMost(176.dp)
             val coverHeight = coverWidth * FolioTokens.coverAspect
-            val stageHeight = coverHeight + 28.dp + if (density.fontScale > 1.3f) 48.dp else 0.dp
-            val contextWidth = (maxWidth * .30f).coerceAtLeast(96.dp)
+            val stageHeight = coverHeight + 28.dp
             val stepPx = widthPx * .65f
             FolioGlassScene(moving = controller.moving) {
                 Box(Modifier.fillMaxWidth().height(stageHeight)) {
@@ -119,12 +113,12 @@ internal fun RevolvingReadingShelf(
                             .draggable(
                                 state = rememberDraggableState { delta -> controller.dragBy(-delta / stepPx * direction) },
                                 orientation = Orientation.Horizontal,
-                                enabled = items.size > 1,
+                                enabled = items.size > 1 && !tabMorphActive,
                                 onDragStarted = { controller.beginDrag() },
                                 onDragStopped = { velocity -> controller.release(-velocity / stepPx * direction, spec, animated) },
                             )
                             .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyUp &&
+                                if (!tabMorphActive && items.size > 1 && event.type == KeyEventType.KeyUp &&
                                     (event.key == Key.DirectionLeft || event.key == Key.DirectionRight)) {
                                     controller.step(if (event.key == Key.DirectionRight) 1 else -1, spec, animated)
                                     true
@@ -132,9 +126,9 @@ internal fun RevolvingReadingShelf(
                             }
                             .semantics {
                                 contentDescription = "Revolving reading shelf"
-                                stateDescription = "${selectedIndex + 1} of ${items.size}"
+                                stateDescription = "${controller.settledIndex + 1} of ${items.size}"
                                 collectionInfo = CollectionInfo(1, items.size)
-                                if (items.size > 1) customActions = listOf(
+                                if (items.size > 1 && !tabMorphActive) customActions = listOf(
                                     CustomAccessibilityAction("Previous cover") { controller.step(-1, spec, animated); true },
                                     CustomAccessibilityAction("Next cover") { controller.step(1, spec, animated); true },
                                 )
@@ -142,13 +136,16 @@ internal fun RevolvingReadingShelf(
                         content = {
                             items.forEachIndexed { index, item -> key(item.shelfKey()) {
                                 val isFront = index == selectedIndex
-                                Box(Modifier.clickable(role = Role.Button) {
-                                    if (isFront) onOpenDetails(item) else controller.select(index, spec, animated)
+                                val openLabel = if (item.kind == HomeItemKind.MANGA && item.chapterId == null)
+                                    "Choose a chapter in ${item.title}" else "Continue reading ${item.title}"
+                                Box(Modifier.clickable(enabled = !tabMorphActive, role = Role.Button) {
+                                    if (isFront && !controller.moving) onContinue(item) else controller.select(index, spec, animated)
                                 }.semantics(mergeDescendants = true) {
                                     selected = isFront
-                                    contentDescription = if (isFront) "Open details for ${item.title}" else "Bring ${item.title} forward"
+                                    contentDescription = if (isFront) openLabel else "Bring ${item.title} forward"
                                 }) {
-                                    val shared = if (!isFront) Modifier else Modifier.sharedElementOrNoop(
+                                    // The lower queue owns every other source until Home commits the new focus.
+                                    val shared = if (!isFront || controller.moving || item.shelfKey() != activeKey) Modifier else Modifier.sharedElementOrNoop(
                                         if (item.kind == HomeItemKind.MANGA) FolioSharedKeys.mangaCover(item.id)
                                         else FolioSharedKeys.bookCover(item.id))
                                     val coverModifier=shared.then(if(isFront) Modifier.testTag("home-reading-cover") else Modifier)
@@ -207,30 +204,15 @@ internal fun RevolvingReadingShelf(
                             IntOffset((companionPose.x*direction-coverWidth.toPx()*companionPose.scale/2).roundToInt(),
                                 (-(1f-focus)*55.dp.toPx()).roundToInt())
                         }.width(68.dp).height(94.dp),characterOnly=true,cover=companionBook.coverPath,author=companionBook.subtitle)
-                    Column(Modifier.align(Alignment.BottomEnd).width(contextWidth),
-                        horizontalAlignment = Alignment.Start,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        val current = items[selectedIndex]
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text("${(current.progress.coerceIn(0f, 1f) * 100).toInt()}",
-                                style = FolioTheme.typography.headlineLarge.copy(
-                                    fontSize = 36.sp, lineHeight = 38.sp, letterSpacing = (-1.5).sp),
-                                color = colors.onSurface)
-                            Text("%", style = FolioTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant, modifier = Modifier.padding(bottom = 5.dp))
+                    if (items.size > 1) Row(Modifier.align(Alignment.BottomEnd),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { controller.step(-1, spec, animated) }, modifier = Modifier.size(48.dp),
+                            enabled = !tabMorphActive && (items.size > 2 || selectedIndex > 0)) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous cover")
                         }
-                        Text(current.caption?.takeIf { current.kind == HomeItemKind.MANGA } ?: "COMPLETE",
-                            style = FolioTheme.typography.labelSmall, fontFamily = FontFamily.Monospace,
-                            color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (items.size > 1) Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { controller.step(-1, spec, animated) }, modifier = Modifier.size(48.dp),
-                                enabled = items.size > 2 || selectedIndex > 0) {
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous cover")
-                            }
-                            IconButton(onClick = { controller.step(1, spec, animated) }, modifier = Modifier.size(48.dp),
-                                enabled = items.size > 2 || selectedIndex < items.lastIndex) {
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next cover")
-                            }
+                        IconButton(onClick = { controller.step(1, spec, animated) }, modifier = Modifier.size(48.dp),
+                            enabled = !tabMorphActive && (items.size > 2 || selectedIndex < items.lastIndex)) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next cover")
                         }
                     }
                 }

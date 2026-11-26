@@ -32,12 +32,16 @@ internal fun StatsSkeleton(modifier: Modifier = Modifier, onOpenExclusions: (() 
             Spacer(Modifier.height(FolioTokens.spaceBeat))
         }
         item {
-            StatsOpenSection { HeadlineSkeleton(phase) }
+            StatsOpenSection { WeekSkeleton(phase) }
             Spacer(Modifier.height(FolioTokens.spaceMovement))
         }
         item {
-            StatsOpenSection { WeekSkeleton(phase) }
-            Spacer(Modifier.height(FolioTokens.spaceBeat))
+            StatsOpenSection {
+                FolioRule()
+                Spacer(Modifier.height(FolioTokens.space3))
+                HeadlineSkeleton(phase)
+            }
+            Spacer(Modifier.height(FolioTokens.spaceMovement))
         }
         item { StatsOpenSection { YearSkeleton(phase) } }
     }
@@ -72,7 +76,7 @@ private fun OvertureSkeleton(phase: State<Float>) {
 @Composable
 private fun HeadlineSkeleton(phase: State<Float>) {
     StatsHeadlineLayout(
-        streak = { FigureSkeleton("Streak", phase, it, standard = true, caption = "best 00") },
+        streak = { FigureSkeleton("Streak", phase, it, caption = "best 00") },
         activeDays = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(FolioTokens.space2)) {
                 FigureSkeleton("Active days", phase)

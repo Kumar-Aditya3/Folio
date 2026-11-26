@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
@@ -24,23 +25,36 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.folio.reader.ui.components.folioReaderGlass
 import com.folio.reader.ui.components.folioSheetDragToDismiss
+import com.folio.reader.ui.components.FolioSheetDismissEdge
+import com.folio.reader.ui.components.LocalFolioOverlay
 import com.folio.reader.ui.components.FolioBackHandler
 import com.folio.reader.ui.theme.*
 
@@ -76,11 +90,11 @@ internal fun readerWorkspaceLayout(width: Dp, height: Dp, fontScale: Float = 1f)
     return ReaderWorkspaceLayout(dock, sheet)
 }
 
-/** Working text needs a denser coat than a short command strip. The same slider still controls
- * the whole range, with an exact solid endpoint; real manga diffusion remains underneath. */
+/** Paper-density for working text, without replacing either endpoint of the reader's opacity control. */
 internal fun readerWorkspaceFill(alpha: Float): Float {
     val value = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else .9f
-    return value + .6f * value * (1f - value)
+    val transmission = 1f - value
+    return 1f - transmission * transmission * transmission
 }
 
 /** One shell: a reachable bottom instrument on phones, a page-adjacent pane on wide windows. */
@@ -92,6 +106,7 @@ internal fun ReaderWorkspace(
     onSelect: (ReaderTool) -> Unit,
     onDismiss: () -> Unit,
     layout: ReaderWorkspaceLayout? = null,
+    toolState: SaveableStateHolder = rememberSaveableStateHolder(),
     content: @Composable (ReaderTool) -> Unit,
 ) {
     val overlay = LocalReaderWorkspaceOverlay.current
@@ -100,7 +115,7 @@ internal fun ReaderWorkspace(
         SideEffect { if (active != null) retained = active }
         overlay.Show(active != null, onDismiss) { floatingLayout ->
             CompositionLocalProvider(LocalReaderWorkspaceOverlay provides null) {
-                ReaderWorkspace(active ?: retained, tools, location, onSelect, onDismiss, floatingLayout, content)
+                ReaderWorkspace(active ?: retained, tools, location, onSelect, onDismiss, floatingLayout, toolState, content)
             }
         }
         return
@@ -109,16 +124,21 @@ internal fun ReaderWorkspace(
     val keyboard = LocalSoftwareKeyboardController.current
     val floating = LocalReaderWorkspaceFloating.current
     val close = { focus.clearFocus(); keyboard?.hide(); onDismiss() }
-    FolioBackHandler(enabled = active != null, onBack = close)
+    val hostedOverlay = LocalFolioOverlay.current?.isOpen == true
+    FolioBackHandler(enabled = active != null && !hostedOverlay, onBack = close)
     val desktopChrome = LocalDesktopReaderChrome.current
     if (floating && desktopChrome != null) {
         if (active != null) CompositionLocalProvider(LocalReaderWorkspace provides true) {
-            desktopChrome.Workspace(active, tools, location, onSelect, close, content)
+            desktopChrome.Workspace(active, tools, location, onSelect, close) { tool ->
+                toolState.SaveableStateProvider(tool.name) { content(tool) }
+            }
         }
         return
     }
     val fade = rememberMotionAnimation<Float>(MotionKey.ReaderSidePanels)
     val slide = rememberMotionAnimation<IntOffset>(MotionKey.ReaderSidePanels)
+    val spatialMotion = rememberMotionEnabled() && !LocalMotion.current.reduced
+    val edgeDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     // Retain the outgoing content through dismissal, without keeping a dismissed pane interactive.
     var last by remember { mutableStateOf(active ?: tools.first()) }
     SideEffect { if (active != null) last = active }
@@ -138,10 +158,10 @@ internal fun ReaderWorkspace(
         AnimatedVisibility(active != null,
             modifier = Modifier.align(if (geometry.docked) Alignment.CenterEnd else Alignment.BottomCenter)
                 .statusBarsPadding().navigationBarsPadding().padding(8.dp),
-            enter = if (floating) EnterTransition.None else (if (geometry.docked) slideInHorizontally(slide) { it / 3 }
+            enter = if (floating || !spatialMotion) EnterTransition.None else (if (geometry.docked) slideInHorizontally(slide) { it / 3 * edgeDirection }
                 else if (active == ReaderTool.Contents || active == ReaderTool.Pages) slideInVertically(slide) { it / 4 }
                 else EnterTransition.None) + fadeIn(fade),
-            exit = if (floating) ExitTransition.None else (if (geometry.docked) slideOutHorizontally(slide) { it / 3 }
+            exit = if (floating || !spatialMotion) ExitTransition.None else (if (geometry.docked) slideOutHorizontally(slide) { it / 3 * edgeDirection }
                 else if (last == ReaderTool.Contents || last == ReaderTool.Pages) slideOutVertically(slide) { it / 4 }
                 else ExitTransition.None) + fadeOut(fade)) {
             val selected = active ?: last
@@ -153,14 +173,25 @@ internal fun ReaderWorkspace(
                         while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                     }
                 }
-                .then(if (floating) Modifier else Modifier.folioSheetDragToDismiss(close))
+                .then(if (floating) Modifier else Modifier.folioSheetDragToDismiss(close,
+                    edge = if (geometry.docked) FolioSheetDismissEdge.End else FolioSheetDismissEdge.Bottom,
+                    handleHeight = 24.dp, handleWidth = 64.dp))
+                .focusProperties {
+                    onExit = { if (!geometry.docked && active != null && !hostedOverlay) cancelFocusChange() }
+                }.focusGroup()
+                .semantics {
+                    paneTitle = "${selected.label} reader tool"
+                    isTraversalGroup = true
+                    dismiss { close(); true }
+                }
                 .folioReaderGlass(FolioSoftShape(24.dp), readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha))) {
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 8.dp),
+                Box(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(selected.label, style = FolioTheme.typography.headlineSmall,
+                    Column(Modifier.weight(1f).padding(top = if (floating) 0.dp else 8.dp)) {
+                        Text(selected.label, style = FolioTheme.typography.titleSmall,
                             color = FolioTheme.colors.onSurface)
-                        Text(location, style = FolioTheme.typography.labelSmall,
+                        if (location.isNotBlank()) Text(location, style = FolioTheme.typography.labelSmall,
                             color = FolioTheme.colors.onSurfaceVariant, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
@@ -169,16 +200,22 @@ internal fun ReaderWorkspace(
                             modifier = Modifier.size(20.dp))
                     }
                 }
+                if (!floating) Box(Modifier.align(Alignment.TopCenter).width(64.dp).height(12.dp).clearAndSetSemantics { },
+                    contentAlignment = Alignment.Center) {
+                    Box(Modifier.width(if (geometry.docked) 20.dp else 32.dp).height(3.dp)
+                        .background(FolioTheme.colors.outline, androidx.compose.foundation.shape.CircleShape))
+                }
+                }
                 val compactTabs = paneWidth < 344.dp || LocalDensity.current.fontScale > 1.25f
                 val tabWidth = (paneWidth - 16.dp) / tools.size
                 val tabOffset by animateDpAsState(8.dp + tabWidth * tools.indexOf(selected).coerceAtLeast(0) + (tabWidth - 24.dp) / 2,
                     rememberMotionAnimation<Dp>(MotionKey.ReaderChromeToggle), label = "reader-tool-marker")
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
                     tools.forEach { tool ->
                         val chosen = tool == selected
                         Column(Modifier.weight(1f).selectable(chosen, role = Role.Tab,
                             onClick = { if (!chosen) { focus.clearFocus(); keyboard?.hide(); onSelect(tool) } })
-                            .heightIn(min = 48.dp).padding(vertical = 8.dp),
+                            .heightIn(min = 48.dp).padding(vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             Icon(tool.icon, tool.label, Modifier.size(19.dp),
                                 tint = if (chosen) FolioTheme.colors.primary else FolioTheme.colors.onSurfaceVariant)
@@ -203,7 +240,9 @@ internal fun ReaderWorkspace(
                     // range grows. A tool that forgets it just scrolls under the keyboard instead of
                     // moving — a far better failure than a bounce.
                     AnimatedContent(selected, transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) },
-                        modifier = Modifier.fillMaxWidth().weight(1f), label = "reader-tool") { content(it) }
+                        modifier = Modifier.fillMaxWidth().weight(1f), label = "reader-tool") {
+                        toolState.SaveableStateProvider(it.name) { content(it) }
+                    }
                 }
             }
         }
@@ -221,6 +260,25 @@ internal fun ReaderLocationLabel(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier, color = FolioTheme.colors.onSurfaceVariant,
         style = FolioTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace,
             fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+internal fun ReaderToolDisclosure(title: String, summary: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    var expanded by rememberSaveable(title) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+            .clickable(role = Role.Button) { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
+                if (summary != null) Text(summary, style = FolioTheme.typography.bodySmall,
+                    color = FolioTheme.colors.onSurfaceVariant)
+            }
+            Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null,
+                tint = FolioTheme.colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
+        if (expanded) content()
+    }
 }
 
 /**

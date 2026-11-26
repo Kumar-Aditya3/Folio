@@ -2,6 +2,7 @@ package com.folio.reader.database
 
 import com.folio.reader.settings.BookReaderSettings
 import com.folio.reader.settings.ReaderSettings
+import com.folio.reader.settings.migrateMaterialBackground
 import kotlinx.datetime.Clock
 import kotlinx.serialization.json.Json
 import java.sql.Connection
@@ -25,13 +26,14 @@ class JdbcSettingsRepository(private val db: Database) : SettingsRepository {
 
     override suspend fun getGlobalSettings(): ReaderSettings =
         db.getSettings(KEY_GLOBAL)?.let {
-            runCatching { settingsJson.decodeFromString(ReaderSettings.serializer(), it) }.getOrNull()
+            runCatching { settingsJson.decodeFromString(ReaderSettings.serializer(), it).migrateMaterialBackground() }.getOrNull()
         } ?: ReaderSettings()
 
     override suspend fun saveGlobalSettings(settings: ReaderSettings, emitSyncEvent: Boolean) {
-        db.setSettings(KEY_GLOBAL, settingsJson.encodeToString(ReaderSettings.serializer(), settings))
+        val encoded = settingsJson.encodeToString(ReaderSettings.serializer(), settings.migrateMaterialBackground())
+        db.setSettings(KEY_GLOBAL, encoded)
         if (emitSyncEvent) {
-            db.onEntityChanged?.invoke("settings", "global", "UPSERT", settingsJson.encodeToString(ReaderSettings.serializer(), settings))
+            db.onEntityChanged?.invoke("settings", "global", "UPSERT", encoded)
         }
     }
 
@@ -40,7 +42,7 @@ class JdbcSettingsRepository(private val db: Database) : SettingsRepository {
         transform: (ReaderSettings) -> ReaderSettings,
     ): ReaderSettings = db.withConnection { conn ->
         val current = readGlobal(conn)
-        val merged = transform(current)
+        val merged = transform(current).migrateMaterialBackground()
         if (merged != current) {
             val encoded = settingsJson.encodeToString(ReaderSettings.serializer(), merged)
             conn.prepareStatement("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)").use { stmt ->
@@ -61,7 +63,7 @@ class JdbcSettingsRepository(private val db: Database) : SettingsRepository {
         conn.prepareStatement("SELECT value FROM settings WHERE key = ?").use { stmt ->
             stmt.setString(1, KEY_GLOBAL)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.getString("value") else null }
-        }?.let { runCatching { settingsJson.decodeFromString(ReaderSettings.serializer(), it) }.getOrNull() }
+        }?.let { runCatching { settingsJson.decodeFromString(ReaderSettings.serializer(), it).migrateMaterialBackground() }.getOrNull() }
             ?: ReaderSettings()
 
     override suspend fun getBookSettings(bookId: String): BookReaderSettings? =

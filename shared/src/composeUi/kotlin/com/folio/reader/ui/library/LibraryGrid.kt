@@ -12,6 +12,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -114,6 +116,7 @@ fun BookGrid(
     isSelectionMode: Boolean,
     finishEstimates: Map<String, String> = emptyMap(),
     preserveFeaturedDuringSelection: Boolean = false,
+    coverSize: Float = DEFAULT_COVER_SIZE,
 ) {
     // The feature slot goes to the first in-progress book in the current (already
     // sorted and filtered) list, so it always reflects the user's own ordering.
@@ -142,10 +145,13 @@ fun BookGrid(
     // imperceptible and removes the trigger outright. Reads false when no provider is present
     // (desktop), so scrolling is unaffected there.
     val tabMorphActive = LocalTabMorphActive.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val columns = shelfColumnCount(maxWidth.value - FolioTokens.gutter.value * 2, coverSize,
+        FolioTokens.space3.value, LocalDensity.current.fontScale)
     LazyVerticalGrid(
         state = gridScroll,
         userScrollEnabled = !tabMorphActive,
-        columns = GridCells.Adaptive(minSize = FolioTokens.coverGridMin),
+        columns = GridCells.Fixed(columns),
         contentPadding = PaddingValues(
             start = FolioTokens.gutter,
             end = FolioTokens.gutter,
@@ -202,6 +208,8 @@ fun BookGrid(
             )
         }
     }
+}
+
 }
 
 /** Featured reading jacket: a larger physical cover on a softly lit, defined surface. */

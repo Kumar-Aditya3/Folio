@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,6 +29,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -215,9 +222,17 @@ internal fun ThemeFieldOverridePicker(
     // Options in a deliberate order: Default and Plain first, then the ten designed-default
     // families, then every other Mirage family the app can render.
     data class FieldOption(val token: String?, val title: String, val subtitle: String)
-    val ordered = com.folio.reader.ui.theme.FOLIO_DEFAULT_FIELD_KINDS +
+    val studies = listOf(com.folio.reader.ui.theme.FolioFieldKind.PrismaticLight,
+        com.folio.reader.ui.theme.FolioFieldKind.GlassCaustics,
+        com.folio.reader.ui.theme.FolioFieldKind.InterferenceArcs,
+        com.folio.reader.ui.theme.FolioFieldKind.Eclipse)
+    val optical = listOf(com.folio.reader.ui.theme.FolioFieldKind.WindowShadows,
+        com.folio.reader.ui.theme.FolioFieldKind.FlutedGlass,
+        com.folio.reader.ui.theme.FolioFieldKind.EmbossedPaper,
+        com.folio.reader.ui.theme.FolioFieldKind.Chladni)
+    val ordered = studies + optical + com.folio.reader.ui.theme.FOLIO_DEFAULT_FIELD_KINDS +
         com.folio.reader.ui.theme.FolioFieldKind.entries.filterNot {
-            it in com.folio.reader.ui.theme.FOLIO_DEFAULT_FIELD_KINDS
+            it in com.folio.reader.ui.theme.FOLIO_DEFAULT_FIELD_KINDS || it in optical || it in studies
         }
     val options: List<FieldOption> = buildList {
         add(FieldOption(null, "Default", defaultKind.displayName() + " · the app default"))
@@ -233,7 +248,8 @@ internal fun ThemeFieldOverridePicker(
     // there is nothing saved, so fall back to scrolling the persisted selection into view
     // (the old behaviour) rather than the leftmost tile.
     val selectedIndex = options.indexOfFirst { it.token == current }.coerceAtLeast(0)
-    val saved = FieldPickerScrollMemory.get(packId)
+    val saved = FieldPickerScrollMemory.get(packId)?.takeIf { it.token == current }
+    val latestChoice = rememberUpdatedState(current)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = saved?.index ?: selectedIndex,
         initialFirstVisibleItemScrollOffset = saved?.offset ?: 0,
@@ -244,7 +260,15 @@ internal fun ThemeFieldOverridePicker(
                 packId,
                 listState.firstVisibleItemIndex,
                 listState.firstVisibleItemScrollOffset,
+                latestChoice.value,
             )
+        }
+    }
+    val previousChoice = remember(packId) { mutableStateOf(current) }
+    LaunchedEffect(packId, current) {
+        if (previousChoice.value != current) {
+            previousChoice.value = current
+            if (listState.layoutInfo.visibleItemsInfo.none { it.index == selectedIndex }) listState.scrollToItem(selectedIndex)
         }
     }
     LazyRow(
@@ -262,7 +286,7 @@ internal fun ThemeFieldOverridePicker(
                     .width(150.dp)
                     .folioPressable(interaction, scaleTo = 0.95f)
                     .folioSettingsChoice(selected, shape)
-                    .clickable(interactionSource = interaction, indication = null) {
+                    .selectable(selected = selected, role = Role.RadioButton, interactionSource = interaction, indication = null) {
                         onChoose(opt.token)
                     },
             ) {
@@ -271,7 +295,7 @@ internal fun ThemeFieldOverridePicker(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(26.dp)
+                        .height(56.dp)
                         .background(
                             if (opt.token == com.folio.reader.ui.theme.FOLIO_FIELD_PLAIN) {
                                 androidx.compose.ui.graphics.Brush.horizontalGradient(
@@ -281,7 +305,26 @@ internal fun ThemeFieldOverridePicker(
                                 androidx.compose.ui.graphics.Brush.horizontalGradient(accents)
                             }
                         )
-                )
+                ) {
+                    val kind = if (opt.token == null) defaultKind else
+                        com.folio.reader.ui.theme.FolioFieldKind.entries.firstOrNull { it.name == opt.token }
+                    if (kind != null && kind in studies) {
+                        val background = com.folio.reader.settings.MaterialBackground.entries.first { it.fieldToken == kind.name }
+                        com.folio.reader.ui.theme.FolioStudioField(background, Modifier.fillMaxSize(), preview = true)
+                    } else if (kind != null && kind in optical) {
+                        val atmosphere = com.folio.reader.ui.theme.FolioTheme.atmosphere
+                        com.folio.reader.ui.theme.FolioOpticalField(kind,
+                            atmosphere.fieldTop, atmosphere.fieldBottom, atmosphere.pools,
+                            animate = true, emphasis = 1f, modifier = Modifier.fillMaxSize(), preview = true)
+                    } else if (kind != null) {
+                        val atmosphere = com.folio.reader.ui.theme.FolioTheme.atmosphere
+                        com.folio.reader.ui.theme.FolioThemeField(kind,
+                            top = atmosphere.fieldTop, bottom = atmosphere.fieldBottom, pools = atmosphere.pools,
+                            accents = accents, isDark = atmosphere.isDark,
+                            animate = com.folio.reader.ui.theme.rememberMotionEnabled(),
+                            modifier = Modifier.fillMaxSize())
+                    }
+                }
                 androidx.compose.foundation.layout.Column(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -290,7 +333,7 @@ internal fun ThemeFieldOverridePicker(
                         text = opt.title,
                         style = com.folio.reader.ui.theme.FolioTheme.typography.titleSmall,
                         color = if (selected) colors.primary else colors.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
@@ -381,13 +424,13 @@ internal fun FontThemeCard(
  * disk — this is session scroll state, not a user setting.
  */
 private object FieldPickerScrollMemory {
-    data class Pos(val index: Int, val offset: Int)
+    data class Pos(val index: Int, val offset: Int, val token: String?)
 
     private val byPack = mutableMapOf<String, Pos>()
 
     fun get(packId: String): Pos? = byPack[packId]
 
-    fun put(packId: String, index: Int, offset: Int) {
-        byPack[packId] = Pos(index, offset)
+    fun put(packId: String, index: Int, offset: Int, token: String?) {
+        byPack[packId] = Pos(index, offset, token)
     }
 }

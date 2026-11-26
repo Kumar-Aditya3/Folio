@@ -3,6 +3,7 @@ package com.folio.reader.ui.theme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
@@ -37,7 +38,7 @@ import androidx.compose.ui.graphics.Color
  * @param kind which Mirage family to paint (resolved from the pack id).
  * @param top the field ramp's top colour ([FolioAtmosphere.fieldTop]).
  * @param bottom the field ramp's bottom colour ([FolioAtmosphere.fieldBottom]).
- * @param pools the theme's authored aurora hues, at **full chroma** (do not pre-mute).
+ * @param pools the theme's authored aurora hues, with the screen's emphasis applied.
  * @param accents the theme's primary/secondary/tertiary accents, for families that read best
  *   from the loud end of the palette.
  * @param isDark which face we are on.
@@ -83,19 +84,26 @@ internal fun folioFacetedFieldPalette(
  * placed once behind every screen (see `MainActivity` / desktop `Main`).
  */
 @Composable
-fun FolioThemeBackground(modifier: Modifier = Modifier) {
+fun FolioThemeBackground(modifier: Modifier = Modifier, emphasis: Float = 1f) {
     val atmo = FolioTheme.atmosphere
     val colors = FolioTheme.colors
     val packId = LocalFolioPackId.current
     val overrides = LocalFolioFieldOverrides.current
-    val animate = rememberMotionEnabled()
+    val animate = rememberMotionEnabled() && !LocalMotion.current.reduced
     val choice = folioFieldChoiceFor(packId, overrides)
+    val fieldPools = remember(atmo.pools, atmo.fieldTop, emphasis) {
+        folioFieldPaletteAtEmphasis(atmo.pools, atmo.fieldTop, emphasis)
+    }
+    val fieldAccents = remember(colors, atmo.fieldTop, emphasis) {
+        folioFieldPaletteAtEmphasis(listOf(colors.primary, colors.secondary, colors.tertiary), atmo.fieldTop, emphasis)
+    }
     // The Mirage field paints only when the user has not chosen Plain and the platform can run
     // the shader. When it will paint it is opaque and covers the base edge to edge, so the base's
     // own per-vsync bloom animation is unseen — park it ([forceStatic]) to drop a full-screen
     // redraw per frame. On Plain, or where the shader is a no-op (desktop / pre-33), the base is
     // the whole ground plane and keeps its drift.
-    val fieldWillPaint = choice is FolioFieldChoice.Animated && folioThemeFieldSupported()
+    val fieldWillPaint = choice is FolioFieldChoice.Animated &&
+        (folioThemeFieldSupported() || choice.kind.isOpticalField() || choice.kind.materialBackground() != null)
     // Whether anything can actually see the ground plane right now. False only while a route has
     // claimed the whole window with [FolioFieldOccluder]; true in every un-provided tree, so this
     // is the pre-existing behaviour unless a route opts in. Gating the *composition* of the field
@@ -124,24 +132,40 @@ fun FolioThemeBackground(modifier: Modifier = Modifier) {
         // under-paint where the opaque shader covers it.
         Box(
             Modifier.fillMaxSize().folioSilkBackground(
-                forceStatic = fieldWillPaint || !fieldVisible,
+                forceStatic = fieldWillPaint || !fieldVisible || !animate,
                 blooms = !fieldOpaque && fieldVisible,
+                emphasis = emphasis,
             )
         )
         // Top layer: this theme's Mirage field. Skipped entirely on Plain, while the ground plane
         // is fully occluded, and a no-op where the shader cannot run.
         if (choice is FolioFieldChoice.Animated && fieldVisible) {
+            val materialBackground = choice.kind.materialBackground()
+            if (materialBackground != null) FolioStudioField(materialBackground, Modifier.fillMaxSize(), emphasis, animate = animate)
+            else if (choice.kind.isOpticalField()) FolioOpticalField(choice.kind, atmo.fieldTop, atmo.fieldBottom,
+                fieldPools, animate, emphasis, Modifier.fillMaxSize())
+            else
             FolioThemeField(
                 kind = choice.kind,
                 top = atmo.fieldTop,
                 bottom = atmo.fieldBottom,
-                pools = atmo.pools,
-                accents = listOf(colors.primary, colors.secondary, colors.tertiary),
+                pools = fieldPools,
+                accents = fieldAccents,
                 isDark = atmo.isDark,
                 animate = animate,
                 vibrancy = atmo.vibrancy,
                 modifier = Modifier.fillMaxSize(),
             )
         }
+    }
+}
+
+/** Quiet working surfaces without another full-screen compositing layer. */
+internal fun folioFieldPaletteAtEmphasis(palette: List<Color>, ground: Color, emphasis: Float): List<Color> {
+    val share = emphasis.coerceIn(0f, 1f)
+    return when (share) {
+        1f -> palette
+        0f -> palette.map { ground }
+        else -> palette.map { mixOklab(ground, it, share) }
     }
 }

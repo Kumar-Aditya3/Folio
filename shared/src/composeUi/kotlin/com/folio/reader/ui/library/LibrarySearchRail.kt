@@ -11,14 +11,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -27,16 +27,27 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import com.folio.reader.ui.components.FolioMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioTheme
@@ -70,26 +81,44 @@ fun FolioSearchField(
     scopeOptions: List<String> = emptyList(),
     scopeSelected: Int = 0,
     onScopeSelect: ((Int) -> Unit)? = null,
+    onSubmit: (() -> Unit)? = null,
+    materialEntry: Boolean = true,
 ) {
+    if (materialEntry && com.folio.reader.ui.theme.LocalMaterialPreferences.current.enabled) {
+        MaterialSearchEntry(query, onQueryChange, placeholder, modifier, enabled) { fieldModifier ->
+            FolioSearchField(query, onQueryChange, placeholder, fieldModifier, enabled,
+                scopeOptions, scopeSelected, onScopeSelect, onSubmit, materialEntry = false)
+        }
+        return
+    }
     val colors = FolioTheme.colors
     val atmos = FolioTheme.atmosphere
     var scopeMenuOpen by remember { mutableStateOf(false) }
     val hasScopes = scopeOptions.isNotEmpty() && onScopeSelect != null
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val submit = {
+        scopeMenuOpen = false
+        onSubmit?.invoke()
+        keyboard?.hide()
+        focusManager.clearFocus()
+    }
     BasicTextField(
         value = query,
-        onValueChange = onQueryChange,
+        onValueChange = { scopeMenuOpen = false; onQueryChange(it) },
         enabled = enabled,
         singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { submit() }),
         textStyle = FolioTheme.typography.bodyMedium.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
         modifier = modifier
+            .onFocusChanged { if (!it.hasFocus) scopeMenuOpen = false }
             .clip(FolioShapes.pill)
             .background(atmos.sunkenFill.copy(alpha = 0.5f), FolioShapes.pill)
             .border(1.dp, atmos.hairline, FolioShapes.pill)
-            // 6dp vertical: the field's height is its content row (20dp, the text's own
-            // line) plus this padding, which lands the pill at ~32dp — the same height in
-            // Books, Manga and Documents, where the bare leading icon never inflated it.
-            // The old 9dp + a 48dp icon row made it a 66dp tower.
+            // Reserve the clear target before typing so the rail does not jump on the first key.
+            .sizeIn(minHeight = 52.dp)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         decorationBox = { inner ->
             Row(
@@ -102,20 +131,13 @@ fun FolioSearchField(
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable { scopeMenuOpen = true }
-                                // A bounded target, not an inflated one: the 48dp minimum
-                                // was the entire reason the field towered over the switch.
-                                // The chevron row is now the text's own height (~20dp),
-                                // which is what makes Books and Manga exactly as thin as
-                                // Documents — whose bare leading icon never had a minimum
-                                // to fight. The width keeps the tap target thumb-sized;
-                                // the height comes from the field, not the icon.
-                                .sizeIn(minWidth = 40.dp, minHeight = 20.dp),
+                                .clickable(enabled = enabled) { scopeMenuOpen = true }
+                                .size(width = 44.dp, height = 40.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 Icons.Filled.Search,
-                                contentDescription = "Search scope",
+                                contentDescription = "Search scope: ${scopeOptions.getOrNull(scopeSelected).orEmpty()}",
                                 tint = colors.primary,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -168,12 +190,10 @@ fun FolioSearchField(
                         }
                     }
                 } else {
-                    Icon(
-                        Icons.Filled.Search,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(Modifier.size(width = 44.dp, height = 40.dp), contentAlignment = Alignment.CenterStart) {
+                        Icon(Icons.Filled.Search, contentDescription = null,
+                            tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
                 }
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
@@ -182,27 +202,25 @@ fun FolioSearchField(
                             style = FolioTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     inner()
                 }
-                if (query.isNotEmpty()) {
-                    // Same bounded target as the scope chevron above: the field must not
-                    // grow a minimum back the moment text exists. 32x20 keeps the clear
-                    // target the field's own height, matching Documents too.
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onQueryChange("") }
-                            .sizeIn(minWidth = 32.dp, minHeight = 20.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "Clear search",
-                            tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
+                // Always reserve the clear slot so typing cannot squeeze the text.
+                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { scopeMenuOpen = false; onQueryChange("") },
+                            enabled = enabled, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search",
+                                tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+                if (onSubmit != null) {
+                    IconButton(onClick = { submit() }, enabled = enabled && query.isNotBlank(),
+                        modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Filled.Search, contentDescription = "Search", modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -210,27 +228,10 @@ fun FolioSearchField(
     )
 }
 
-/**
- * The library rail while a search is active, shared verbatim by Books and
- * Documents (the manga shelf composes the same layout inside its own furniture
- * band). The mode switch never disappears while searching — that is the whole
- * point of the unified search — but where it sits depends on the measure:
- *
- * - Wide window (desktop): one line — switch, field, close.
- * - Narrow window (phones): the field gets the full row. A three-segment
- *   switch eats ~230dp of a ~380dp rail, and the field that survives beside it
- *   is a stub too small to read what you typed into it. The switch drops to the
- *   second row — the same head-of-row position it holds when the chips are
- *   filter chips, so the rail still reads as one control line, just folded
- *   while you search.
- *
- * Search scopes are not chips on either measure: they live in the dropdown on
- * the field's own leading icon (see [FolioSearchField]), where a second row
- * cannot hide them.
- */
+/** Shared search chrome for Books, Manga and Documents. The host owns expansion. */
 @Composable
 internal fun LibrarySearchRail(
-    switch: @Composable () -> Unit,
+    switch: (@Composable () -> Unit)?,
     query: String,
     onQueryChange: (String) -> Unit,
     placeholder: String,
@@ -240,107 +241,57 @@ internal fun LibrarySearchRail(
     scopeOptions: List<String> = emptyList(),
     scopeSelected: Int = 0,
     onScopeSelect: ((Int) -> Unit)? = null,
+    scopeSummary: String? = scopeOptions.getOrNull(scopeSelected),
+    onSubmit: (() -> Unit)? = null,
 ) {
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        if (maxWidth >= 600.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = FolioTokens.gutter, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                switch()
-                Spacer(Modifier.width(10.dp))
-                FolioSearchField(
-                    query = query,
-                    onQueryChange = onQueryChange,
-                    placeholder = placeholder,
-                    enabled = enabled,
-                    modifier = Modifier.weight(1f),
-                    scopeOptions = scopeOptions,
-                    scopeSelected = scopeSelected,
-                    onScopeSelect = onScopeSelect,
-                )
-                SearchCloseIcon(onClose)
+    val requester = remember { FocusRequester() }
+    Column(modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // This field is subcomposed during measurement. Request focus from
+            // that composition, after its focus target has actually attached.
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                requester.requestFocus()
             }
-        } else {
-            // Narrow: field on its own row, switch below it.
-            //
-            // Both rows are padded by `folioGutter` rather than one by `gutter` and the next
-            // by whatever the close icon happened to leave. The field row used to be
-            // `padding(horizontal = gutter)` *and* carry a 36dp close icon inside it, so the
-            // icon's right edge landed past the margin — measured on the device at 42px from
-            // the screen edge against the grid's 60px — and the rail read as wider than the
-            // shelf it sits over. The fix is to make the row's own padding authoritative and
-            // let the icon live inside it.
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = FolioTokens.gutter),
+            val inlineSwitch = maxWidth >= 600.dp
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = FolioTokens.gutter),
                     verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FolioSearchField(
-                        query = query,
-                        onQueryChange = onQueryChange,
-                        placeholder = placeholder,
-                        enabled = enabled,
-                        modifier = Modifier.weight(1f),
-                        scopeOptions = scopeOptions,
-                        scopeSelected = scopeSelected,
-                        onScopeSelect = onScopeSelect,
-                    )
-                    SearchCloseIcon(onClose)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (inlineSwitch && switch != null) switch()
+                    Box(Modifier.weight(1f).testTag("library_search_field")) {
+                        FolioSearchField(
+                            query = query,
+                            onQueryChange = onQueryChange,
+                            placeholder = placeholder,
+                            modifier = Modifier.fillMaxWidth().focusRequester(requester),
+                            enabled = enabled,
+                            scopeOptions = scopeOptions,
+                            scopeSelected = scopeSelected,
+                            onScopeSelect = onScopeSelect,
+                            onSubmit = onSubmit,
+                            // Search is already open. A second expanding entry produces
+                            // nested pills and duplicate close buttons in material themes.
+                            materialEntry = false,
+                        )
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search",
+                            tint = FolioTheme.colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    }
                 }
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = FolioTokens.gutter),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    item(key = "switch") { switch() }
+                if (!inlineSwitch && switch != null) {
+                    LazyRow(contentPadding = PaddingValues(horizontal = FolioTokens.gutter),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        item(key = "switch") { switch() }
+                    }
                 }
             }
         }
-    }
-}
-
-/**
- * The rail's close/leave-search affordance, drawn so its **ink** lands on the row's trailing
- * margin rather than past it.
- *
- * The glyph is 20dp; the touch target is 36dp because a 20dp tap area is below what a thumb
- * hits reliably. That extra 16dp must not sit between the glyph and the screen edge, though —
- * centring it, which is what a bare `size(36.dp)` does, left 8dp of invisible slack there, so
- * the glyph floated inside the shelf's margin and the rail read as misaligned with the grid
- * under it. Measured on the device: the glyph ended 42px from the screen edge against the
- * grid's 60px.
- *
- * A `Box` rather than a `padding` chain, because the two paddings are asymmetric and the
- * modifier order that gives *outer* spacing is the opposite of the one that shrinks the glyph:
- * `size(36).padding(...)` would inset the icon's own drawing area and render a smaller glyph,
- * which is not what is wanted here. The box is the touch target; the icon is 20dp inside it,
- * pushed to the trailing edge by the 16dp leading inset.
- */
-@Composable
-private fun SearchCloseIcon(onClose: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClose),
-        contentAlignment = Alignment.CenterEnd,
-    ) {
-        Icon(
-            Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Close search",
-            tint = FolioTheme.colors.onSurfaceVariant,
-            modifier = Modifier
-                .padding(start = 16.dp)
-                .size(20.dp),
-        )
+        if (!scopeSummary.isNullOrBlank()) {
+            Text(scopeSummary, Modifier.fillMaxWidth().padding(horizontal = FolioTokens.gutter),
+                style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+        }
     }
 }

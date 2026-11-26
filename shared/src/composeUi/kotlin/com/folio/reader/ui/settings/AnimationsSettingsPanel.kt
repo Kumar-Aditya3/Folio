@@ -12,9 +12,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.folio.reader.settings.MotionPreferences
 import com.folio.reader.settings.MotionPreset
@@ -30,6 +32,7 @@ import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.MotionChannel
 import com.folio.reader.ui.theme.factorFor
+import com.folio.reader.ui.theme.displayName
 
 /**
  * The **Animations** section, inside the Transparency panel — the panel the Settings hub's
@@ -132,6 +135,12 @@ fun AnimationsSettingsPanel(
     val colors = FolioTheme.colors
     val motion = settings.motion
     val packId = LocalFolioPackId.current
+    val selectedBackground = com.folio.reader.ui.theme.folioFieldChoiceFor(packId, settings.fieldOverrides)
+    val selectedBackgroundName = when (selectedBackground) {
+        com.folio.reader.ui.theme.FolioFieldChoice.Plain -> "Plain"
+        is com.folio.reader.ui.theme.FolioFieldChoice.Animated -> selectedBackground.kind.displayName()
+    }
+    var advanced by rememberSaveable { mutableStateOf(false) }
 
     fun edit(change: (MotionPreferences) -> MotionPreferences) {
         onSettingsChange(settings.copy(motion = change(motion)))
@@ -142,23 +151,47 @@ fun AnimationsSettingsPanel(
         verticalArrangement = Arrangement.spacedBy(FolioTokens.space3),
     ) {
         Text(
-            text = "Animations",
+            text = "Background animation",
             style = FolioTheme.typography.titleMedium,
             color = colors.onSurface,
         )
         Text(
-            text = "How much the app moves. Every animation's own timing is tuned for what it is " +
-                "for; these settings scale them together.",
+            text = "Current: $selectedBackgroundName",
+            style = FolioTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+        // The scope toggle this picker always implied: one choice for every theme, or this one.
+        var perTheme by remember(packId) { mutableStateOf(settings.fieldOverrides.containsKey(packId)) }
+        FolioSegmented(
+            options = listOf("All themes", "This theme only"),
+            selectedIndex = if (perTheme) 1 else 0,
+            onSelect = { index -> perTheme = index == 1 },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        ThemeFieldOverridePicker(
+            packId = packId,
+            current = settings.fieldOverrides[if (perTheme) packId else FOLIO_FIELD_GLOBAL_KEY],
+            onChoose = { token ->
+                val key = if (perTheme) packId else FOLIO_FIELD_GLOBAL_KEY
+                val next = settings.fieldOverrides.toMutableMap().apply {
+                    if (token == null) remove(key) else put(key, token)
+                }
+                onSettingsChange(settings.copy(fieldOverrides = next))
+            },
+        )
+        com.folio.reader.ui.components.FolioRule()
+        Text(
+            text = "Choose a pace",
+            style = FolioTheme.typography.titleMedium,
+            color = colors.onSurface,
+        )
+        Text(
+            text = "One choice for covers, controls and the reading room. Fine-tune individual parts only if you need to.",
             style = FolioTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
         )
 
         // ── The preset ─────────────────────────────────────────────────────────────
-        Text(
-            text = "Motion",
-            style = FolioTheme.typography.bodyLarge,
-            color = colors.onSurface,
-        )
         FolioSegmented(
             options = listOf("Calm", "Standard", "Lively"),
             selectedIndex = when (motion.preset) {
@@ -179,6 +212,11 @@ fun AnimationsSettingsPanel(
             },
             modifier = Modifier.fillMaxWidth(),
         )
+        Text(when (motion.preset) {
+            MotionPreset.CALM -> "A quieter pace, with less decorative movement."
+            MotionPreset.STANDARD -> "Folio's balanced timing for everyday reading."
+            MotionPreset.LIVELY -> "More expressive cover and interface movement."
+        }, style = FolioTheme.typography.bodySmall, color = colors.onSurfaceVariant)
 
         // ── Reduce motion ──────────────────────────────────────────────────────────
         Text(
@@ -187,9 +225,7 @@ fun AnimationsSettingsPanel(
             color = colors.onSurface,
         )
         Text(
-            text = "Reduced keeps every motion short and drops the decorative ones; the living " +
-                "background slows to a crawl rather than stopping. Follow system uses the " +
-                "platform's own animation setting.",
+            text = "Reduced keeps the background still and removes decorative movement. Controls and direct gestures still work. Follow system uses the device's animation setting.",
             style = FolioTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
         )
@@ -215,16 +251,22 @@ fun AnimationsSettingsPanel(
         )
 
         // ── The levers ─────────────────────────────────────────────────────────────
-        Text(
-            text = "Fine-tune",
-            style = FolioTheme.typography.bodyLarge,
-            color = colors.onSurface,
-        )
-        Text(
-            text = "Auto follows the preset above.",
-            style = FolioTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-        )
+        com.folio.reader.ui.components.FolioRule()
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Fine-tune", style = FolioTheme.typography.bodyLarge, color = colors.onSurface)
+                val overrides = listOf(motion.readerChrome, motion.sheetsOverlays, motion.coverMorph,
+                    motion.progressFeedback, motion.chartEntry, motion.fieldMotion, motion.fieldIntensity, motion.fieldScale)
+                    .count { it != null }
+                Text(if (overrides == 0) "Timing, background speed, intensity and pattern size. Auto follows the preset."
+                    else "$overrides custom controls. Auto returns each one to the preset.",
+                    style = FolioTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            TextButton(onClick = { advanced = !advanced }, modifier = Modifier.semantics {
+                stateDescription = if (advanced) "Advanced controls expanded" else "Advanced controls collapsed"
+            }) { Text(if (advanced) "Hide" else "Show") }
+        }
+        if (advanced) Column(verticalArrangement = Arrangement.spacedBy(FolioTokens.space3)) {
         LeverSlider(
             title = "Reader chrome",
             subtitle = "The bars, the floating rail, the side panels and the selection toolbar.",
@@ -311,35 +353,7 @@ fun AnimationsSettingsPanel(
             onChange = { v -> edit { it.copy(fieldScale = v) } },
             onResetAuto = { edit { it.copy(fieldScale = null) } },
         )
-        // ── The family, moved here ─────────────────────────────────────────────────
-        Text(
-            text = "Background animation",
-            style = FolioTheme.typography.bodyLarge,
-            color = colors.onSurface,
-        )
-        Text(
-            text = "Which animation the room wears. Plain is a still background.",
-            style = FolioTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-        )
-        // The scope toggle this picker always implied: one choice for every theme, or this one.
-        var perTheme by remember(packId) { mutableStateOf(settings.fieldOverrides.containsKey(packId)) }
-        FolioSegmented(
-            options = listOf("All themes", "This theme only"),
-            selectedIndex = if (perTheme) 1 else 0,
-            onSelect = { index -> perTheme = index == 1 },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        ThemeFieldOverridePicker(
-            packId = packId,
-            current = settings.fieldOverrides[if (perTheme) packId else FOLIO_FIELD_GLOBAL_KEY],
-            onChoose = { token ->
-                val key = if (perTheme) packId else FOLIO_FIELD_GLOBAL_KEY
-                val next = settings.fieldOverrides.toMutableMap().apply {
-                    if (token == null) remove(key) else put(key, token)
-                }
-                onSettingsChange(settings.copy(fieldOverrides = next))
-            },
-        )
+
+        }
     }
 }

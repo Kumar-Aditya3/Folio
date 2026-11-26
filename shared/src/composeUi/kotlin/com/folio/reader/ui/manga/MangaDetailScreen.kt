@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalSharedTransitionApi::class)
+@file:OptIn(ExperimentalSharedTransitionApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.folio.reader.ui.manga
 
@@ -39,6 +39,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,6 +49,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,8 +103,10 @@ fun MangaDetailScreen(
     onRead: (MangaEntry, MangaChapter) -> Unit,
     onBack: () -> Unit,
     onRemoveFromLibrary: ((MangaEntry) -> Unit)? = null,
+    onOpenSource: ((Long) -> Unit)? = null,
 ) {
     val manga by viewModel.manga.collectAsState()
+    LaunchedEffect(manga?.id) { manga?.let { com.folio.reader.ui.theme.FolioFieldScene.select("manga:${it.id}") } }
     val chapters by viewModel.chapters.collectAsState()
     val sessions by viewModel.sessions.collectAsState()
     val reReads by viewModel.reReads.collectAsState()
@@ -131,9 +135,14 @@ fun MangaDetailScreen(
     val tags by viewModel.tags.collectAsState()
     val allTags by viewModel.allTags.collectAsState()
     var tagPickerOpen by remember { mutableStateOf(false) }
+    var showAbout by rememberSaveable { mutableStateOf(false) }
+    var confirmRemoval by remember { mutableStateOf(false) }
 
-    val displayChapters = remember(chapters, sortAscending, chapterFilter) {
-        val filtered = viewModel.applyFilter(chapters)
+    val displayChapters = remember(chapters, sortAscending, chapterFilter, downloadStates) {
+        val matching = if (chapterFilter == ChapterFilter.DOWNLOADED) chapters.filter {
+            it.downloadedPages > 0 || downloadStates[it.id]?.status == MangaDownloadStatus.DOWNLOADED
+        } else viewModel.applyFilter(chapters)
+        val filtered = matching.sortedWith(STORY_ORDER)
         if (sortAscending) filtered else filtered.reversed()
     }
 
@@ -148,39 +157,7 @@ fun MangaDetailScreen(
     // same migration Home's hero makes into its bar.
     val headerState = com.folio.reader.ui.components.rememberFolioHeaderState()
 
-    // Categories and tags ride in the masthead's rail slot instead of as a row of their
-    // own, so they fold up under the bar on scroll and the chapter list is the only
-    // full-bleed content — which is what makes the bar's glass actually visible.
-    var railPx by remember { mutableIntStateOf(0) }
-    val rail: (@Composable () -> Unit)? =
-        if (!m.inLibrary) null else ({
-            Box(Modifier.onSizeChanged { railPx = it.height }) {
-                val myCategories = remember(allCategories, myCategoryIds) {
-                    allCategories.filter { it.id in myCategoryIds.orEmpty() }
-                }
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = FolioTokens.space3),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(myCategories, key = { "c:${it.id}" }) { category ->
-                        FolioChip(selected = true, onClick = { categoryPickerOpen = true }, label = category.name)
-                    }
-                    item {
-                        FolioChip(selected = false, onClick = { categoryPickerOpen = true }, label = "Categories")
-                    }
-                    items(tags, key = { "t:${it.id}" }) { tag ->
-                        FolioChip(selected = true, onClick = { tagPickerOpen = true }, label = tag.name)
-                    }
-                    item {
-                        FolioChip(selected = false, onClick = { tagPickerOpen = true }, label = "Tags")
-                    }
-                }
-            }
-        })
-    // At-rest, deliberately: the rail folds away as the bar collapses, and a shrinking
-    // inset would drag every chapter row up mid-scroll.
-    val topInset = folioBarTopInset(with(LocalDensity.current) { railPx.toDp() })
+    val topInset = folioBarTopInset()
     // Resume sits in the action stack with the other series-level buttons, and hands
     // itself to the masthead as it slides under it. The handoff is driven by where the
     // inline button actually is — not by the bar's collapse fraction, which finishes
@@ -198,11 +175,18 @@ fun MangaDetailScreen(
         val gap = resumeTopPx.floatValue - barBottomPx
         ((handoffPx - gap) / handoffPx).coerceIn(0f, 1f)
     }
-    val continueLabel = remember(chapters) { if (chapters.any { it.read }) "Continue" else "Start" }
+    val continueLabel = remember(chapters) {
+        when {
+            chapters.isNotEmpty() && chapters.all { it.read } -> "Read again"
+            chapters.any { it.read || it.lastPageRead > 0 } -> "Continue"
+            else -> "Start"
+        }
+    }
     val hasUnread = remember(chapters) { chapters.any { !it.read } }
+    val activeDownloads = downloadStates.values.count { it.status != MangaDownloadStatus.DOWNLOADED }
     val launchContinue: () -> Unit = {
         scope.launch {
-            val target = viewModel.nextChapterToRead() ?: displayChapters.firstOrNull()
+            val target = viewModel.nextChapterToRead()
             if (target != null) {
                 viewModel.recordHistory(target.id)
                 onRead(m, target)
@@ -255,7 +239,6 @@ fun MangaDetailScreen(
                 title = "",
                 modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
                 collapse = headerState.collapse,
-                rail = rail,
                 titleContent = {
                     Text(
                         text = m.title,
@@ -296,27 +279,12 @@ fun MangaDetailScreen(
                     ) {
                         ResumeReadingButton(
                             label = continueLabel,
-                            enabled = displayChapters.isNotEmpty(),
+                            enabled = chapters.isNotEmpty(),
                             // Only the copy the user can actually see responds, so the
                             // collapsed slot can never take a tap meant for the title.
                             onClick = { if (resumeMorph() > 0.5f) launchContinue() },
                         )
                     }
-                    IconButton(onClick = {
-                        if (m.inLibrary) {
-                            onRemoveFromLibrary?.invoke(m) ?: viewModel.toggleInLibrary()
-                        } else {
-                            categoryPrompt = true
-                        }
-                    }) {
-                        Icon(
-                            imageVector = if (m.inLibrary) Icons.Filled.LibraryAddCheck else Icons.Filled.LibraryAdd,
-                            contentDescription = if (m.inLibrary) "In library — tap to remove" else "Add to library",
-                            tint = if (m.inLibrary) FolioTheme.colors.primary else FolioTheme.colors.onSurfaceVariant,
-                        )
-                    }
-                    // Everything that is not "keep reading" — refresh, ordering, the chapter
-                    // filter, bulk marks — sits behind one overflow, grouped by dividers.
                     Box {
                         var moreOpen by remember { mutableStateOf(false) }
                         IconButton(onClick = { moreOpen = true }) {
@@ -334,19 +302,35 @@ fun MangaDetailScreen(
                                 },
                                 onClick = { moreOpen = false; viewModel.refresh() },
                             )
-                            DropdownMenuItem(
-                                text = { Text(if (sortAscending) "Oldest first" else "Newest first") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null) },
-                                onClick = { moreOpen = false; viewModel.toggleSort() },
-                            )
-                            HorizontalDivider()
-                            ChapterFilter.entries.forEach { filter ->
+                            if (m.inLibrary) {
                                 DropdownMenuItem(
-                                    text = { Text(filter.label) },
-                                    leadingIcon = {
-                                        if (chapterFilter == filter) Icon(Icons.Filled.Check, contentDescription = null)
+                                    text = { Text("Manage categories") },
+                                    onClick = { moreOpen = false; categoryPickerOpen = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Manage tags") },
+                                    onClick = { moreOpen = false; tagPickerOpen = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Remove from library") },
+                                    onClick = {
+                                        moreOpen = false
+                                        if (onRemoveFromLibrary != null) onRemoveFromLibrary(m) else confirmRemoval = true
                                     },
-                                    onClick = { moreOpen = false; viewModel.setChapterFilter(filter) },
+                                )
+                            }
+                            if (downloadsAvailable && !m.isLocal) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Download all unread chapters") },
+                                    enabled = hasUnread,
+                                    leadingIcon = { Icon(Icons.Filled.Download, null) },
+                                    onClick = { moreOpen = false; viewModel.downloadUnread() },
+                                )
+                                if (activeDownloads > 0) DropdownMenuItem(
+                                    text = { Text("Cancel series downloads ($activeDownloads)") },
+                                    leadingIcon = { Icon(Icons.Filled.Close, null) },
+                                    onClick = { moreOpen = false; viewModel.cancelAllDownloads() },
                                 )
                             }
                             HorizontalDivider()
@@ -363,6 +347,17 @@ fun MangaDetailScreen(
                         }
                     }
                 },
+            )
+        }
+
+        if (confirmRemoval) {
+            ConfirmDialog(
+                title = "Remove from library?",
+                message = "Remove '${m.title}' from your library? Downloaded chapters and reading progress will be kept.",
+                confirmText = "Remove",
+                destructive = true,
+                onConfirm = { viewModel.toggleInLibrary() },
+                onDismiss = { confirmRemoval = false },
             )
         }
 
@@ -435,7 +430,7 @@ fun MangaDetailScreen(
                 start = FolioTokens.space3,
                 top = topInset + FolioTokens.space3,
                 end = FolioTokens.space3,
-                bottom = FolioTokens.space3,
+                bottom = FolioTokens.spaceMovement + com.folio.reader.ui.theme.LocalFolioBarInset.current,
             ),
             verticalArrangement = Arrangement.spacedBy(FolioTokens.space2),
         ) {
@@ -445,7 +440,7 @@ fun MangaDetailScreen(
                     Column(Modifier.fillMaxWidth().padding(vertical = FolioTokens.space3),
                         verticalArrangement = Arrangement.spacedBy(FolioTokens.space3)) {
                         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                            val coverWidth = (maxWidth * .36f).coerceAtMost(132.dp)
+                            val coverWidth = (maxWidth * .28f).coerceAtMost(96.dp)
                             val cover: @Composable () -> Unit = {
                                 MangaCoverPlate(backend, m.sourceId, m.thumbnailUrl, m.coverPath,
                                     width = coverWidth, haloStrength = .08f,
@@ -456,27 +451,19 @@ fun MangaDetailScreen(
                             }
                             val identity: @Composable () -> Unit = {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FolioEyebrow(m.sourceName, accent = FolioTheme.colors.accentDiscovery)
-                                    Text(m.title, style = FolioTheme.typography.headlineMedium,
+                                    MangaSourceLink(m.sourceName, m.sourceId, onOpenSource)
+                                    Text(m.title, style = FolioTheme.typography.titleLarge,
                                         color = FolioTheme.colors.onSurface,
                                         modifier = Modifier.sharedTextOrNoop(FolioSharedKeys.mangaTitle(m.id)))
-                                    listOfNotNull(m.author, m.artist).distinct().forEach {
+                                    listOfNotNull(m.author, m.artist).distinct().take(1).forEach {
                                         Text(it, style = FolioTheme.typography.bodyMedium,
                                             color = FolioTheme.colors.onSurfaceVariant)
                                     }
-                                    Text(when (m.status) {
-                                        MangaStatus.ONGOING -> "Ongoing"
-                                        MangaStatus.COMPLETED -> "Completed"
-                                        MangaStatus.LICENSED -> "Licensed"
-                                        MangaStatus.PUBLISHING_FINISHED -> "Publishing finished"
-                                        MangaStatus.CANCELLED -> "Cancelled"
-                                        MangaStatus.ON_HIATUS -> "On hiatus"
-                                        MangaStatus.UNKNOWN -> m.sourceName
-                                    }, style = FolioTheme.typography.labelMedium,
-                                        color = FolioTheme.colors.onSurfaceVariant)
+                                    if (m.inLibrary) Text("In library", style = FolioTheme.typography.labelMedium,
+                                        color = FolioTheme.colors.primary)
                                 }
                             }
-                            if (maxWidth < 310.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f)
+                            if (maxWidth < 260.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.5f)
                                 Column(verticalArrangement = Arrangement.spacedBy(FolioTokens.space3)) { cover(); identity() }
                             else Row(horizontalArrangement = Arrangement.spacedBy(FolioTokens.space3),
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -484,10 +471,10 @@ fun MangaDetailScreen(
                             }
                         }
                     ResumeReadingButton(
-                        label = "$continueLabel reading",
+                        label = if (continueLabel == "Read again") continueLabel else "$continueLabel reading",
                         subtitle = "${chapters.count { !it.read }} unread · ${chapters.size} chapters",
                         progress = if (chapters.isEmpty()) 0f else chapters.count { it.read }.toFloat() / chapters.size,
-                        enabled = displayChapters.isNotEmpty(),
+                        enabled = chapters.isNotEmpty(),
                         onClick = { if (resumeMorph() < 0.5f) launchContinue() },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -502,62 +489,17 @@ fun MangaDetailScreen(
                 }
             }
 
-            item {
-                FolioReferencePanel {
-                    if (m.inLibrary) {
-                        // Bedded like Start: the toggle reads as a surface with glass
-                        // behind it, not an outline floating on nothing (see
-                        // [MangaPanelAction] below).
-                        MangaPanelAction(
-                            icon = Icons.Filled.LibraryAddCheck,
-                            label = "In library — tap to remove",
-                            onClick = {
-                                onRemoveFromLibrary?.invoke(m)
-                                    ?: viewModel.toggleInLibrary()
-                            },
-                        )
-                    } else {
-                        Button(
-                            onClick = {
-                                categoryPrompt = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Filled.LibraryAdd, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add to library", maxLines = 1)
-                        }
+            item(key = "series-options") {
+                androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
+                    TextButton(onClick = { showAbout = !showAbout }) {
+                        Text(if (showAbout) "Hide about" else "About this series")
+                        Icon(if (showAbout) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
                     }
-                    // Between the library toggle and the download queue: resuming is a
-                    // series-level action like its neighbours, not chrome. It reports its own
-                    // position so the masthead knows when to take over, and lifts as it fades
-                    // so the two copies read as one control moving rather than two swapping.
-
-                    // Downloads are online-source-only: a local series is already on disk in
-                    // full, and queueing it would just extract the archive into duplicate
-                    // page files. Queues every unread chapter; disabled once caught up so it
-                    // never dead-clicks.
-                    if (downloadsAvailable && !m.isLocal) {
-                        MangaPanelAction(
-                            icon = Icons.Filled.Download,
-                            label = "Download unread",
-                            enabled = hasUnread,
-                            onClick = { viewModel.downloadUnread() },
-                        )
-                        // Once anything is queued or in flight, offer to abandon the whole
-                        // active queue in one tap — the series-level counterpart to the
-                        // per-row cancel. Finished downloads aren't counted here, so this
-                        // disappears again as soon as the queue drains.
-                        val activeDownloads = remember(downloadStates) {
-                            downloadStates.values.count { it.status != MangaDownloadStatus.DOWNLOADED }
-                        }
-                        if (activeDownloads > 0) {
-                            MangaPanelAction(
-                                icon = Icons.Filled.Close,
-                                label = "Cancel downloads ($activeDownloads)",
-                                onClick = { viewModel.cancelAllDownloads() },
-                            )
-                        }
+                    if (!m.inLibrary) TextButton(onClick = { categoryPrompt = true }) {
+                        Icon(Icons.Filled.LibraryAdd, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add to library")
                     }
                 }
             }
@@ -571,134 +513,150 @@ fun MangaDetailScreen(
                 }
             }
 
-            if (m.genres.isNotEmpty()) {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(m.genres) { genre ->
-                            Box(
-                                modifier = Modifier
-                                    .background(FolioTheme.colors.surfaceVariant, RoundedCornerShape(FolioTokens.radiusChip))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Text(genre, style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+            if (showAbout) {
+                item(key = "publication") {
+                    Column(Modifier.fillMaxWidth().folioReference().padding(FolioTokens.space3),
+                        verticalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
+                        Text("Publication: " + when (m.status) {
+                            MangaStatus.ONGOING -> "Ongoing"
+                            MangaStatus.COMPLETED -> "Completed"
+                            MangaStatus.LICENSED -> "Licensed"
+                            MangaStatus.PUBLISHING_FINISHED -> "Publishing finished"
+                            MangaStatus.CANCELLED -> "Cancelled"
+                            MangaStatus.ON_HIATUS -> "On hiatus"
+                            MangaStatus.UNKNOWN -> "Not provided"
+                        }, style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface)
+                        m.author?.takeIf { it.isNotBlank() }?.let {
+                            Text("Author: $it", style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                        }
+                        m.artist?.takeIf { it.isNotBlank() }?.let {
+                            Text("Artist: $it", style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (m.inLibrary) item(key = "organization") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
+                        items(allCategories.filter { it.id in myCategoryIds.orEmpty() }, key = { "c:${it.id}" }) { category ->
+                            FolioChip(true, { categoryPickerOpen = true }, category.name)
+                        }
+                        item { FolioChip(false, { categoryPickerOpen = true }, "Categories") }
+                        items(tags, key = { "t:${it.id}" }) { tag -> FolioChip(true, { tagPickerOpen = true }, tag.name) }
+                        item { FolioChip(false, { tagPickerOpen = true }, "Tags") }
+                    }
+                }
+                if (m.genres.isNotEmpty()) {
+                    item(key = "genres") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(m.genres) { genre ->
+                                Box(Modifier.background(FolioTheme.colors.surfaceVariant, RoundedCornerShape(FolioTokens.radiusChip))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                    Text(genre, style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if (!m.description.isNullOrBlank()) {
-                item {
-                    var expanded by remember { mutableStateOf(false) }
-                    var hasOverflow by remember { mutableStateOf(false) }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            // The book detail screen's description material (see
-                            // BookDescription): the flat, nesting-aware panel — not text
-                            // floating on the field and not a floating veil.
-                            .folioPanel(FolioShapes.inset)
-                            .clickable(enabled = expanded || hasOverflow) { expanded = !expanded }
-                            .padding(16.dp),
-                    ) {
-                        Text(
-                            "Description",
-                            style = FolioTheme.typography.titleSmall,
-                            color = FolioTheme.colors.onSurface,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            m.description!!,
-                            style = FolioTheme.typography.bodyMedium,
-                            color = FolioTheme.colors.onSurfaceVariant,
-                            maxLines = if (expanded) Int.MAX_VALUE else 4,
-                            overflow = TextOverflow.Ellipsis,
-                            onTextLayout = { if (!expanded) hasOverflow = it.hasVisualOverflow },
-                        )
-                        // A subtle, tappable hint so the collapsed blurb does not read as
-                        // dead text; only shown once the description actually overflows.
-                        if (expanded || hasOverflow) {
+                if (!m.description.isNullOrBlank()) {
+                    item(key = "description") {
+                        var expanded by remember { mutableStateOf(false) }
+                        var hasOverflow by remember { mutableStateOf(false) }
+                        Column(Modifier.fillMaxWidth().folioPanel(FolioShapes.inset).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
+                            Text("Description", style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
                             Text(
-                                text = if (expanded) "Show less" else "Show more",
-                                style = FolioTheme.typography.labelMedium,
-                                color = FolioTheme.colors.primary,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Compact per-manga stats — derived from the chapter list already in scope.
-            if (chapters.isNotEmpty()) {
-                item {
-                    val readCount = chapters.count { it.read }
-                    val totalCount = chapters.size
-                    val progress = if (totalCount > 0) readCount.toFloat() / totalCount else 0f
-                    com.folio.reader.ui.components.FolioSectionCard(
-                        title = "Progress",
-                        accent = FolioTheme.colors.accentProgress
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "$readCount of $totalCount chapters",
+                                m.description!!,
                                 style = FolioTheme.typography.bodyMedium,
-                                color = FolioTheme.colors.onSurface,
+                                color = FolioTheme.colors.onSurfaceVariant,
+                                maxLines = if (expanded) Int.MAX_VALUE else 4,
+                                overflow = TextOverflow.Ellipsis,
+                                onTextLayout = { if (!expanded) hasOverflow = it.hasVisualOverflow },
                             )
-                            Text(
-                                "${(progress * 100).toInt()}%",
-                                style = FolioTheme.typography.labelMedium,
-                                color = FolioTheme.colors.primary,
-                            )
+                            if (expanded || hasOverflow) TextButton(onClick = { expanded = !expanded }) {
+                                Text(if (expanded) "Show less" else "Show more")
+                            }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        com.folio.reader.ui.components.FolioProgressBar(
-                            progress = progress,
-                            color = FolioTheme.colors.primary,
-                        )
                     }
                 }
-            }
 
-            item {
-                // Memoized: this section otherwise re-scans (and re-does a toLocalDateTime per read
-                // chapter) on every recomposition of the ~16-flow screen.
-                val readCounts = remember(chapters) {
-                    val zone = kotlinx.datetime.TimeZone.currentSystemDefault()
-                    val weekAgo = kotlinx.datetime.Clock.System.now()
-                        .toLocalDateTime(zone).date.minus(kotlinx.datetime.DatePeriod(days = 7))
-                    val read = chapters.count { it.read }
-                    val readThisWeek = chapters.count { it.read && it.updatedAt.toLocalDateTime(zone).date >= weekAgo }
-                    read to readThisWeek
+                if (chapters.isNotEmpty()) {
+                    item(key = "progress") {
+                        val readCount = chapters.count { it.read }
+                        val progress = readCount.toFloat() / chapters.size
+                        FolioSectionCard(title = "Your progress", accent = FolioTheme.colors.accentProgress) {
+                            Text("$readCount of ${chapters.size} chapters read (${(progress * 100).toInt()}%)",
+                                style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface)
+                            Spacer(Modifier.height(6.dp))
+                            FolioProgressBar(progress = progress, color = FolioTheme.colors.primary)
+                        }
+                    }
                 }
-                MangaReadingSection(
-                    sessions = sessions,
-                    chaptersRead = readCounts.first,
-                    chaptersReadThisWeek = readCounts.second,
-                    reReads = reReads,
-                )
+
+                item(key = "reading") {
+                    val readCounts = remember(chapters) {
+                        val zone = kotlinx.datetime.TimeZone.currentSystemDefault()
+                        val weekAgo = kotlinx.datetime.Clock.System.now()
+                            .toLocalDateTime(zone).date.minus(kotlinx.datetime.DatePeriod(days = 7))
+                        val read = chapters.count { it.read }
+                        val readThisWeek = chapters.count { it.read && it.updatedAt.toLocalDateTime(zone).date >= weekAgo }
+                        read to readThisWeek
+                    }
+                    MangaReadingSection(
+                        sessions = sessions,
+                        chaptersRead = readCounts.first,
+                        chaptersReadThisWeek = readCounts.second,
+                        reReads = reReads,
+                    )
+                }
             }
 
-            item {
-                // Issue 4: a bare letterspaced kicker directly on the animated field. It is a
-                // label for the rows under it, not a card, so it takes `folioTypeGround` — the
-                // page's own lower ramp colour at under half strength, dissolved at both ends —
-                // exactly as the shelf cells' captions do. Full width so the wash has no side
-                // edge to read as the lip of a box.
-                Text(
-                    "${chapters.size} CHAPTERS",
-                    style = FolioTheme.typography.labelSmall,
-                    color = FolioTheme.colors.primary,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .folioTypeGround()
-                        .padding(vertical = FolioTokens.space1),
-                )
+            item(key = "chapter-controls") {
+                Column(Modifier.fillMaxWidth().folioTypeGround().padding(vertical = FolioTokens.space1)) {
+                    FolioEyebrow(if (chapterFilter == ChapterFilter.ALL) "${chapters.size} chapters"
+                        else "${displayChapters.size} of ${chapters.size} chapters")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            var filtersOpen by remember { mutableStateOf(false) }
+                            TextButton(onClick = { filtersOpen = true }) {
+                                Icon(Icons.Filled.FilterList, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(chapterFilter.label)
+                            }
+                            FolioMenu(filtersOpen, { filtersOpen = false }) {
+                                ChapterFilter.entries.forEach { filter ->
+                                    DropdownMenuItem(
+                                        text = { Text(filter.label) },
+                                        leadingIcon = { if (chapterFilter == filter) Icon(Icons.Filled.Check, null) },
+                                        onClick = { filtersOpen = false; viewModel.setChapterFilter(filter) },
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(onClick = { viewModel.toggleSort() }, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.AutoMirrored.Filled.Sort, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (sortAscending) "First to last" else "Last to first")
+                        }
+                    }
+                    Text(
+                        if (m.isLocal) "Imported on this device"
+                        else "${chapters.count { it.downloadedPages > 0 || downloadStates[it.id]?.status == MangaDownloadStatus.DOWNLOADED }} chapters downloaded" +
+                            if (activeDownloads > 0) " / $activeDownloads in this series' queue" else "",
+                        style = FolioTheme.typography.bodySmall,
+                        color = FolioTheme.colors.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (displayChapters.isEmpty() && chapters.isNotEmpty()) item(key = "filtered-empty") {
+                Column(Modifier.fillMaxWidth().folioReference().padding(FolioTokens.space3)) {
+                    Text("No chapters match this filter. Continue still follows your reading order.",
+                        style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)
+                    TextButton(onClick = { viewModel.setChapterFilter(ChapterFilter.ALL) }) { Text("Show all chapters") }
+                }
+            } else if (chapters.isEmpty() && !refreshing && error == null) item(key = "chapters-empty") {
+                Text("No chapters available from this source yet.", style = FolioTheme.typography.bodyMedium,
+                    color = FolioTheme.colors.onSurfaceVariant)
             }
 
             if (chapters.isEmpty() && refreshing) {
@@ -749,39 +707,12 @@ private fun ResumeReadingButton(
         Spacer(Modifier.width(4.dp)); Text(label, maxLines = 1)
     } else FolioActionDock(label, subtitle, onClick, modifier, progress = progress,
         enabled = enabled, accent = FolioTheme.colors.accentDiscovery)
-
 }
 
-/**
- * A series-level action on the book detail screen's row material (see BookDetailHeader's
- * metadata well): the sunken recess rather than a floating veil, so "In library — tap to
- * remove" and "Download unread" read as structure in the page. Start keeps its own Button
- * material, as on the book page.
- */
 @Composable
-private fun MangaPanelAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(FolioShapes.inset)
-            .folioReference(FolioShapes.inset)
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 14.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(
-            label,
-            maxLines = 1,
-            style = FolioTheme.typography.labelLarge,
-            color = if (enabled) FolioTheme.colors.onSurface else FolioTheme.colors.onSurfaceVariant,
-        )
-    }
+internal fun MangaSourceLink(sourceName: String, sourceId: Long, onOpenSource: ((Long) -> Unit)?) {
+    FolioEyebrow(sourceName, accent = FolioTheme.colors.accentDiscovery,
+        modifier = Modifier.clickable(enabled = onOpenSource != null,
+            onClickLabel = "Browse $sourceName") { onOpenSource?.invoke(sourceId) }
+            .padding(vertical = 8.dp))
 }

@@ -1,16 +1,23 @@
 package com.folio.reader
 
+import com.folio.reader.experience.exportSource
 import com.folio.reader.model.Book
 import com.folio.reader.model.Highlight
+import com.folio.reader.model.Note
 import com.folio.reader.model.Quote
 import com.folio.reader.model.Tag
 import com.folio.reader.ui.quotes.QuoteBrowserViewModel
+import com.folio.reader.ui.quotes.QuoteDisplayItem
+import com.folio.reader.manga.MangaNote
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -43,7 +50,7 @@ class QuoteBrowserTaggingTest {
         "tag-b" to "Research",
     )
 
-    private fun newVm() = QuoteBrowserViewModel(
+    private fun newVm(observeMangaNotes: (() -> Flow<List<MangaNote>>)? = null) = QuoteBrowserViewModel(
         getAllQuotes = { flowOf(quotes) },
         getBook = { id -> books.find { it.id == id } },
         getChaptersForBook = { emptyList() },
@@ -65,6 +72,7 @@ class QuoteBrowserTaggingTest {
         getAllTags = { tagNames.map { (id, name) -> Tag(id, name) } },
         addTagToHighlight = { hl, tag -> highlightTags.getOrPut(hl) { mutableListOf() }.add(tag) },
         removeTagFromHighlight = { hl, tag -> highlightTags[hl]?.remove(tag) },
+        observeAllMangaNotes = observeMangaNotes,
     )
 
     private suspend fun awaitItems(
@@ -132,5 +140,37 @@ class QuoteBrowserTaggingTest {
             it == listOf("q-1")
         }
         assertEquals(listOf("q-1"), bothTags, "q-3 has no highlight, so it never matches tag filters")
+    }
+
+    @Test
+    fun bookAndTagFiltersSkipTheMangaSourceButTextSearchKeepsIt() = runBlocking {
+        var subscriptions = 0
+        val vm = newVm { flow { subscriptions++; emit(emptyList()) } }
+        try {
+            val bookOnly = QuoteBrowserViewModel.FilterState(bookId = "b-1")
+            val tagOnly = QuoteBrowserViewModel.FilterState(tagIds = setOf("tag-a"))
+            assertFalse(bookOnly.includesMangaNotes)
+            assertFalse(tagOnly.includesMangaNotes)
+            assertTrue(vm.mangaItems(bookOnly).first().isEmpty())
+            assertTrue(vm.mangaItems(tagOnly).first().isEmpty())
+            assertEquals(0, subscriptions, "A hidden source must not hold the filtered empty state in loading")
+
+            val search = QuoteBrowserViewModel.FilterState(searchQuery = "quiet")
+            assertTrue(search.includesMangaNotes)
+            vm.mangaItems(search).first()
+            assertEquals(1, subscriptions)
+        } finally { vm.close() }
+    }
+
+    @Test
+    fun passageActionMatchesTheAvailableNoteLocation() {
+        val note = Note("note", "b-1", "chapter", 3, "saved-location", "A note", deviceId = "d")
+        val item = QuoteDisplayItem(quotes.first(), books.first(), null, null, note, emptyList())
+        assertEquals(3, item.readerTarget.spineIndex)
+        assertEquals("saved-location", item.readerTarget.locator)
+        assertEquals("saved-location", item.exportSource().locator)
+        assertEquals("Open saved passage", item.openLabel)
+        assertEquals("Open chapter", item.copy(note = note.copy(locator = null)).openLabel)
+        assertEquals("Open reader", item.copy(note = null).openLabel)
     }
 }

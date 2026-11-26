@@ -85,6 +85,9 @@ import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioSoftShape
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
+import com.folio.reader.ui.theme.MotionKey
+import com.folio.reader.ui.theme.LocalMotion
+import com.folio.reader.ui.theme.rememberMotionAnimation
 import com.folio.reader.ui.theme.atmosphere
 import java.io.File
 import kotlin.math.roundToInt
@@ -136,8 +139,9 @@ fun DocumentReaderScreen(
         activeTool = tool
     }
     fun closeWorkspace() { activeTool = null; workspaceOrigin = null; viewModel.cancelPreview() }
+    fun dismissWorkspaceLevel() { if (state.preview != null) viewModel.cancelPreview() else closeWorkspace() }
     fun readPreview() { viewModel.commitPreview(); activeTool = null; workspaceOrigin = null }
-    com.folio.reader.ui.components.FolioBackHandler(activeTool != null || state.preview != null) { closeWorkspace() }
+    com.folio.reader.ui.components.FolioBackHandler(activeTool != null || state.preview != null) { dismissWorkspaceLevel() }
     val modelSeek = state.reflowableSeekRequest
     LaunchedEffect(modelSeek) {
         val request = modelSeek ?: return@LaunchedEffect
@@ -174,7 +178,9 @@ fun DocumentReaderScreen(
     val morphDocId = state.document?.id
     var contentPainted by remember(morphDocId) { mutableStateOf(false) }
     var plateGone by remember(morphDocId) { mutableStateOf(false) }
-    val morphMotion = com.folio.reader.ui.theme.rememberMotionEnabled()
+    val morphMotion = com.folio.reader.ui.theme.rememberMotionEnabled() && !LocalMotion.current.reduced
+    val chromeSpec = rememberMotionAnimation<Float>(MotionKey.ReaderChromeToggle)
+    val chromeSlide = rememberMotionAnimation<androidx.compose.ui.unit.IntOffset>(MotionKey.ReaderChromeToggle)
     val coverHeld = when (state.loadState) {
         is DocumentReaderLoadState.Loading -> true
         is DocumentReaderLoadState.Ready -> !contentPainted
@@ -186,10 +192,8 @@ fun DocumentReaderScreen(
     // once the content underneath has landed.
     val plateAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (coverHeld) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = if (morphMotion) FolioTokens.motionStandard.toInt() else 0,
-            easing = androidx.compose.animation.core.FastOutSlowInEasing,
-        ),
+        animationSpec = if (morphMotion) rememberMotionAnimation<Float>(MotionKey.ReaderPlateDissolve)
+            else androidx.compose.animation.core.snap(),
         label = "documentMorphPlateDissolve",
     )
     // Drop the plate once it has fully faded (or immediately under reduce-motion)
@@ -468,24 +472,25 @@ fun DocumentReaderScreen(
         AnimatedVisibility(
             visible = state.controlsVisible,
             modifier = Modifier.align(Alignment.TopCenter).padding(end = reservedEnd),
-            enter = fadeIn() + slideInVertically { -it },
-            exit = fadeOut() + slideOutVertically { -it }
+            enter = if (morphMotion) fadeIn(chromeSpec) + slideInVertically(chromeSlide) { -it } else androidx.compose.animation.EnterTransition.None,
+            exit = if (morphMotion) fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { -it } else androidx.compose.animation.ExitTransition.None
         ) {
             DocumentReaderBar(
                 state,
-                onBack,
+                { if (activeTool != null || state.preview != null) dismissWorkspaceLevel() else onBack() },
                 viewModel::toggleBookmark,
                 morphDocumentId,
                 onOpenSettings = { openWorkspace(ReaderTool.Settings) },
                 onOpenPages = { openWorkspace(ReaderTool.Pages) },
+                showClock = effective.showClock,
             )
         }
 
         AnimatedVisibility(
             visible = showBottom && !workspaceOpen,
             modifier = Modifier.align(Alignment.BottomCenter).padding(end = reservedEnd),
-            enter = fadeIn() + slideInVertically { it },
-            exit = fadeOut() + slideOutVertically { it }
+            enter = if (morphMotion) fadeIn(chromeSpec) + slideInVertically(chromeSlide) { it } else androidx.compose.animation.EnterTransition.None,
+            exit = if (morphMotion) fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { it } else androidx.compose.animation.ExitTransition.None
         ) {
             // The bottom child is a floating island: it takes the nav-bar inset and the uniform
             // edge margin itself, so the wrapper stays a plain full-width slot and the capsule
@@ -657,6 +662,7 @@ internal fun DocumentReaderBar(
     morphDocumentId: String? = null,
     onOpenSettings: (() -> Unit)? = null,
     onOpenPages: (() -> Unit)? = null,
+    showClock: Boolean = false,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -670,6 +676,9 @@ internal fun DocumentReaderBar(
                     style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface,
                     modifier = Modifier.weight(1f).then(if (morphDocumentId != null)
                         Modifier.sharedTextOrNoop(FolioSharedKeys.documentTitle(morphDocumentId)) else Modifier))
+                if (showClock) Text(com.folio.reader.ui.components.rememberClockTime(),
+                    style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp))
                 IconButton(onBookmark, enabled = state.loadState is DocumentReaderLoadState.Ready) {
                     com.folio.reader.experience.ReadingBookmarkGlyph(state.isCurrentPositionBookmarked,
                         if (state.isCurrentPositionBookmarked) FolioTheme.colors.accentAnnotation else FolioTheme.colors.onSurface)
@@ -684,7 +693,7 @@ internal fun DocumentReaderBar(
                                 onClick = { menuOpen = false; action() })
                         }
                         onOpenSettings?.let { action ->
-                            com.folio.reader.ui.components.FolioMenuItem(text = { Text("Reading settings") },
+                            com.folio.reader.ui.components.FolioMenuItem(text = { Text(if (state.document?.format == com.folio.reader.model.DocumentFormat.PDF) "PDF controls" else "Text & paper") },
                                 onClick = { menuOpen = false; action() })
                         }
                     }

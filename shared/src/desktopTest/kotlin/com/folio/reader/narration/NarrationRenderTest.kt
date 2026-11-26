@@ -8,13 +8,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.semantics.*
+import androidx.compose.runtime.snapshots.Snapshot
 import com.folio.reader.model.ReadingPosition
+import com.folio.reader.settings.MotionPreferences
+import com.folio.reader.settings.ReduceMotionMode
 import com.folio.reader.ui.theme.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.jetbrains.skia.EncodedImageFormat
 import java.io.File
 import javax.swing.SwingUtilities
 import kotlin.test.Test
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 
 class NarrationRenderTest {
     private class Preview(phase: VoicePackPhase, playing: Boolean, model: NarrationModel) : NarrationController {
@@ -37,6 +44,29 @@ class NarrationRenderTest {
         override fun setFollowText(follow:Boolean) = Unit
         override fun setSleepTimer(minutes:Int?,endOfChapter:Boolean) = Unit
         override fun visualActivity(bookId:String) = Unit
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)
+    @Test fun installedNarrationStartsWithTransportAndDefersModelManagement() = SwingUtilities.invokeAndWait {
+        val controller = Preview(VoicePackPhase.Installed, true, NarrationModel.Phonon31M)
+        val scene = ImageComposeScene(393, 852) {
+            FolioTheme.AppTheme(AppPalette.TEAL, motion = MotionPreferences(reduceMotion = ReduceMotionMode.REDUCED)) {
+                NarrationPanel(controller, ReadingPosition("fixture", "device", "chapter", 0, ""))
+            }
+        }
+        var frame = 0L
+        fun render() { repeat(10) { Snapshot.sendApplyNotifications(); scene.render(frame++ * 100_000_000L).close() } }
+        fun nodes() = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
+        try {
+            render()
+            assertTrue(nodes().any { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Pause narration") == true })
+            assertFalse(nodes().any { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "Voice model" } == true })
+            assertFalse(nodes().any { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "Delivery" } == true })
+            val setup = nodes().first { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "Voice & model settings" } == true }
+            assertNotNull(setup.config.getOrNull(SemanticsActions.OnClick)?.action).invoke()
+            render()
+            assertTrue(nodes().any { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "Voice model" } == true })
+        } finally { scene.close() }
     }
     @OptIn(ExperimentalComposeUiApi::class)
     @Test fun narrationFitsExistingThemeAtNarrowAndLargeTextSizes() {

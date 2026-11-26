@@ -48,12 +48,13 @@ internal fun MangaReaderWorkspace(
 ) {
     val chapter by viewModel.chapter.collectAsState()
     val mode by viewModel.mode.collectAsState()
+    val zoom by viewModel.zoom.collectAsState()
     ReaderWorkspace(active, listOf(ReaderTool.Pages, ReaderTool.Saved, ReaderTool.Settings),
         chapter?.name.orEmpty(), onSelect, onDismiss, layout = layout) { tool ->
         when (tool) {
             ReaderTool.Pages -> MangaPageMap(viewModel, onSeek, onOpenChapter)
             ReaderTool.Saved -> MangaSavedNotes(viewModel, onOpenNote, onEditNote)
-            ReaderTool.Settings -> MangaReadingInspector(mode, viewModel::setMode)
+            ReaderTool.Settings -> MangaReadingInspector(mode, viewModel::setMode, zoom, viewModel::resetZoom)
             else -> Unit
         }
     }
@@ -145,6 +146,7 @@ private fun MangaSavedNotes(viewModel: MangaReaderViewModel, onOpen: (MangaNote)
     val notes by remember(viewModel, manga?.id) {
         viewModel.noteRepo.observeNotesForManga(manga?.id.orEmpty())
     }.collectAsState(initial = emptyList())
+    var removing by remember { mutableStateOf<MangaNote?>(null) }
     if (notes.isEmpty()) Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.Filled.EditNote, null, tint = FolioTheme.colors.accentAnnotation)
         Text("A place for your thoughts", style = FolioTheme.typography.titleMedium)
@@ -152,6 +154,7 @@ private fun MangaSavedNotes(viewModel: MangaReaderViewModel, onOpen: (MangaNote)
             style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)
     } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         items(notes, key = { it.id }) { note ->
+            var more by remember(note.id) { mutableStateOf(false) }
             Column(Modifier.fillMaxWidth().clickable { onOpen(note) }.padding(vertical = 12.dp)) {
                 Text(chapters.firstOrNull { it.id == note.chapterId }?.name ?: "Chapter unavailable",
                     style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
@@ -160,23 +163,47 @@ private fun MangaSavedNotes(viewModel: MangaReaderViewModel, onOpen: (MangaNote)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { onEdit(note) }) { Text("Edit note") }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { viewModel.deleteNote(note.id) }) {
-                        Icon(Icons.Filled.DeleteOutline, "Delete note", Modifier.size(18.dp), FolioTheme.colors.onSurfaceVariant)
+                    Box {
+                        IconButton(onClick = { more = true }) {
+                            Icon(Icons.Filled.MoreHoriz, "Note actions", Modifier.size(20.dp), FolioTheme.colors.onSurfaceVariant)
+                        }
+                        com.folio.reader.ui.components.FolioMenu(more, { more = false }, readerMaterial = true) {
+                            DropdownMenuItem(text = { Text("Delete note") }, onClick = { more = false; removing = note })
+                        }
                     }
                 }
                 HorizontalDivider(color = FolioTheme.colors.outlineVariant)
             }
         }
     }
+    removing?.let { note ->
+        com.folio.reader.ui.components.FolioDialog(true, { removing = null }, title = "Delete note?",
+            readerMaterial = true, fillAlpha = com.folio.reader.ui.reader.readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha)) {
+            Text(note.content, style = FolioTheme.typography.bodyMedium, maxLines = 4,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { removing = null }) { Text("Keep") }
+                TextButton(onClick = { removing = null; viewModel.deleteNote(note.id) }) { Text("Delete") }
+            }
+        }
+    }
 }
 
 @Composable
-private fun MangaReadingInspector(mode: MangaReaderMode, onModeChange: (MangaReaderMode) -> Unit) {
+internal fun MangaReadingInspector(mode: MangaReaderMode, onModeChange: (MangaReaderMode) -> Unit,
+    zoom: Float, onResetZoom: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Reading flow", style = FolioTheme.typography.titleMedium)
         Text("Choose how the artwork moves. The page itself keeps its original colours.",
             style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ReaderLocationLabel("ZOOM ${(zoom * 100).toInt()}%", Modifier.weight(1f))
+            TextButton(onClick = onResetZoom) {
+                Icon(Icons.Filled.ZoomOutMap, null, Modifier.size(18.dp))
+                Text(if (mode == MangaReaderMode.WEBTOON) "Fit to width" else "Fit page", Modifier.padding(start = 8.dp))
+            }
+        }
         listOf(
             Triple(MangaReaderMode.WEBTOON, "Continuous", "A vertical strip · scroll freely"),
             Triple(MangaReaderMode.PAGED_LTR, "Left to right", "One page at a time · forward to the right"),
@@ -194,6 +221,7 @@ private fun MangaReadingInspector(mode: MangaReaderMode, onModeChange: (MangaRea
                 if (selected) Icon(Icons.Filled.Check, "Selected", Modifier.size(18.dp), FolioTheme.colors.primary)
             }
         }
-        ReaderLocationLabel("Pinch to zoom · double-tap to reset")
+        Text("Pinch to zoom or double-tap to reset. Fit is also available above.",
+            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
     }
 }

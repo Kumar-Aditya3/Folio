@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
+import com.folio.reader.database.SearchResult
 import com.folio.reader.model.Bookmark
 import com.folio.reader.model.BookTocRow
 import com.folio.reader.model.Highlight
@@ -81,6 +82,8 @@ internal fun BoxScope.ReaderSidePanels(
     showListen: Boolean = false,
     onCloseListen: () -> Unit = {},
     listenContent: (@Composable () -> Unit)? = null,
+    searchFailure: String? = null,
+    selectedSearchResult: SearchResult? = null,
 ) {
     val active = when {
         showListen -> ReaderTool.Listen
@@ -92,12 +95,15 @@ internal fun BoxScope.ReaderSidePanels(
         else -> null
     }
     val close: () -> Unit = {
-        onCloseListen()
-        if (showToc) onToggleToc()
-        if (showAnnotations) onToggleAnnotations()
-        if (showSearch) onCloseSearch()
-        if (showEchoes) onCloseEchoes()
-        onDismissReaderPanel()
+        when (active) {
+            ReaderTool.Listen -> onCloseListen()
+            ReaderTool.Contents -> onToggleToc()
+            ReaderTool.Saved -> onToggleAnnotations()
+            ReaderTool.Search -> onCloseSearch()
+            ReaderTool.Echoes -> onCloseEchoes()
+            ReaderTool.Settings -> onDismissReaderPanel()
+            else -> Unit
+        }
     }
     ReaderWorkspace(
         active = active,
@@ -118,7 +124,8 @@ internal fun BoxScope.ReaderSidePanels(
                     onRemoveNote = onRemoveNote, onSetHighlightNote = onSetHighlightNote,
                     chapterLabel = chapterLabel, onJump = onJumpToAnnotation)
             ReaderTool.Search -> ReaderSearchPanel(searchQuery, onSearchQueryChange, searchResults,
-                searching, currentChapterIndex, onSearchResultClick, close)
+                searching, currentChapterIndex, onSearchResultClick, close, failure = searchFailure,
+                selectedResult = selectedSearchResult)
             ReaderTool.Echoes -> EchoesPanel(echoesState, close, onOpenEcho)
             ReaderTool.Settings -> ReaderSettingsPanel(settings, onSettingsChange, close,
                 onOpenFullSettings, scopeControlEnabled, overriddenFields, onWriteGlobal, onResetBook)

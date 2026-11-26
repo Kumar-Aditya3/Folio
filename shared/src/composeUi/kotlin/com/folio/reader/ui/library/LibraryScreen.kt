@@ -84,6 +84,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -112,6 +114,7 @@ import com.folio.reader.ui.search.SearchScope
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.LocalFolioTopInset
+import com.folio.reader.ui.theme.LocalFolioBarInset
 import com.folio.reader.ui.theme.folioBarTopInset
 import com.folio.reader.ui.theme.rememberMotionEnabled
 import kotlinx.coroutines.launch
@@ -221,6 +224,7 @@ fun LibraryScreen(
     // Selection lives in the view model so the host's system-back handler can
     // clear it instead of falling through and exiting the app.
     val selectedBooks by viewModel.selectedBookIds.collectAsState()
+    val coverSize by viewModel.coverSize.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     // Collection shelves: the manga/documents category row, over collections.
     // The selection is hoisted in the view model, so it survives navigation and
@@ -239,7 +243,8 @@ fun LibraryScreen(
     // the screen — the manga one especially.
     var displayOpen by remember { mutableStateOf(false) }
     var mangaDisplayOpen by remember { mutableStateOf(false) }
-    var bookToDelete by remember { mutableStateOf<Book?>(null) }
+    var bookDeletionRequest by remember { mutableStateOf<Pair<Set<String>, String>?>(null) }
+    var bookSelectionActionsOpen by remember { mutableStateOf(false) }
     var documentToDelete by remember { mutableStateOf<Document?>(null) }
     var documentPicker by remember { mutableStateOf<Pair<Document, Set<String>>?>(null) }
     var manageDocumentCategories by remember { mutableStateOf(false) }
@@ -276,14 +281,19 @@ fun LibraryScreen(
             ?: kotlinx.coroutines.flow.MutableStateFlow<Set<com.folio.reader.ui.manga.MangaLibFilter>>(emptySet())
     }.collectAsState(initial = emptySet<com.folio.reader.ui.manga.MangaLibFilter>())
 
-    if (bookToDelete != null) {
+    bookDeletionRequest?.let { (ids, title) ->
         com.folio.reader.ui.components.ConfirmDialog(
-            title = "Delete Book",
-            message = "Are you sure you want to delete '${bookToDelete?.title}'? This will remove the book and its local files.",
-            confirmText = "Delete",
+            title = if (ids.size == 1) "Delete book?" else "Delete ${ids.size} books?",
+            message = if (title.isNotBlank()) "Delete '$title' and its local files? This cannot be undone here."
+                else "Delete these ${ids.size} book entries and their local files? This is not just removing them from this collection.",
+            confirmText = if (ids.size == 1) "Delete book" else "Delete ${ids.size} books",
             destructive = true,
-            onConfirm = { bookToDelete?.let { onDeleteBooks(setOf(it.id)) } },
-            onDismiss = { bookToDelete = null }
+            onConfirm = {
+                bookDeletionRequest = null
+                onDeleteBooks(ids)
+                viewModel.clearSelection()
+            },
+            onDismiss = { bookDeletionRequest = null }
         )
     }
     if (manageCollectionsOpen) {
@@ -446,6 +456,14 @@ fun LibraryScreen(
 
     // Opening a title filter must not load vectors or start an inference session.
     com.folio.reader.ui.search.BookSearchSession(bookSearchController, bookSearchActive)
+    LaunchedEffect(bookSearchActive, allBooks.isNotEmpty()) {
+        val controller = bookSearchController ?: return@LaunchedEffect
+        if (bookSearchActive && allBooks.isNotEmpty() && controller.scope != SearchScope.TITLES &&
+            controller.query.isNotBlank() && !controller.searching &&
+            (controller.query != controller.resultQuery || controller.scope != controller.resultScope)) {
+            controller.runSearch(controller.query, controller.scope, allBooks, railScope)
+        }
+    }
     // The masthead collapses off whatever the shelf below it consumed, so the grid
     // dissolves into the bar the way Home's hero does instead of sliding under a
     // fixed slab of chrome.
@@ -522,6 +540,7 @@ fun LibraryScreen(
                     if (!mangaSearchActive) { railPxByMode[libraryMode] = it.height; lastRailPx = it.height }
                 }
             ) {
+                Column {
                 MangaLibraryRail(
                     viewModel = mangaVm,
                     searchActive = mangaSearchActive,
@@ -530,6 +549,21 @@ fun LibraryScreen(
                     onOpenDownloads = onOpenMangaDownloads,
                     leading = { LibraryModeSwitch(libraryMode, onLibraryModeChange) },
                 )
+                if (mangaSearchActive) {
+                    val searchScope by mangaVm.searchScope.collectAsState()
+                    val categories by mangaVm.categories.collectAsState()
+                    val categoryId by mangaVm.selectedCategoryId.collectAsState()
+                    val filters by mangaVm.activeFilters.collectAsState()
+                    val shelf = categories.firstOrNull { it.id == categoryId }?.name ?: "Current category"
+                    Text(
+                        if (searchScope == com.folio.reader.ui.manga.MangaSearchScope.SOURCES)
+                            "Installed sources in the selected languages. Library categories and filters do not apply."
+                        else "Titles in $shelf" + if (filters.isEmpty()) "." else ". Filters: ${filters.joinToString { it.label }}.",
+                        Modifier.padding(horizontal = FolioTokens.gutter, vertical = 4.dp),
+                        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
+                    )
+                }
+                }
             }
         }) }
         LibraryMode.DOCUMENTS -> ({
@@ -564,7 +598,10 @@ fun LibraryScreen(
                         switch = { LibraryModeSwitch(libraryMode, onLibraryModeChange) },
                         query = documentState.query,
                         onQueryChange = { documentLibraryViewModel?.setQuery(it) },
-                        placeholder = "Search documents",
+                        placeholder = "Search document metadata",
+                        scopeSummary = "Title, filename, author, description and file type in " +
+                            (documentCategories.firstOrNull { it.id == selectedDocumentCategory }?.name ?: "the current category") +
+                            (documentState.formatFilter?.let { ". Format: ${it.name}" } ?: "") + ". Not document text.",
                         onClose = {
                             // The document grid's query flow filters as long as the
                             // text is non-blank, so closing the field clears it —
@@ -624,9 +661,24 @@ fun LibraryScreen(
                             switch = { LibraryModeSwitch(libraryMode, onLibraryModeChange) },
                             query = controller.query,
                             onQueryChange = { q ->
-                                controller.runSearch(q, controller.scope, allBooks, railScope)
+                                controller.runSearch(q, controller.scope,
+                                    if (controller.scope == SearchScope.TITLES) books.orEmpty() else allBooks, railScope)
                             },
-                            placeholder = "Search books",
+                            placeholder = if (controller.scope == SearchScope.TITLES) "Filter titles and authors" else "Search ${controller.scope.label.lowercase()}",
+                            scopeSummary = com.folio.reader.ui.search.bookSearchScopeDescription(
+                                controller.scope,
+                                shelfCollections.firstOrNull { it.id == selectedCollectionId }?.name ?: "Current shelf",
+                                buildList {
+                                    addAll(filter.statuses.map { it.name.lowercase().replace('_', ' ') })
+                                    filter.author?.let { add("author: $it") }
+                                    if (filter.seriesId != null) add("series")
+                                    if (filter.tagId != null) add("tag")
+                                    if (filter.progressMin > 0 || filter.progressMax < 100) add("progress ${filter.progressMin}-${filter.progressMax}%")
+                                    if (filter.dateAddedAfter != null || filter.dateAddedBefore != null) add("date added")
+                                    if (filter.lastReadAfter != null || filter.lastReadBefore != null) add("last read")
+                                    if (filter.completionDateAfter != null || filter.completionDateBefore != null) add("completion date")
+                                },
+                            ),
                             onClose = { onBookSearchActiveChange(false) },
                             // The scope selector lives on the field's own search icon:
                             // a chip row below the field folded out of sight on phones,
@@ -638,7 +690,7 @@ fun LibraryScreen(
                                 controller.runSearch(
                                     controller.query,
                                     SearchScope.entries[index],
-                                    allBooks,
+                                    if (SearchScope.entries[index] == SearchScope.TITLES) books.orEmpty() else allBooks,
                                     railScope,
                                 )
                             },
@@ -680,16 +732,15 @@ fun LibraryScreen(
                                     )
                                 }
                             }
-                            if (controller.semanticUnavailable) {
-                                Text(
-                                    text = "Semantic index not built yet — showing exact matches. " +
-                                        "Download the model in Settings, then index your library.",
-                                    modifier = Modifier.padding(horizontal = FolioTokens.gutter, vertical = 2.dp),
-                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
                         }
+                        if (controller.scope == SearchScope.CONTENT) Text(
+                            text = if (!controller.semanticAvailable || controller.mode == SearchMode.FULL_TEXT)
+                                "Word prefixes in chapter text, not an exact phrase."
+                            else if (controller.mode == SearchMode.SEMANTIC) "Related meaning in indexed book passages."
+                            else "Word matches and related meaning, combined.",
+                            modifier = Modifier.padding(horizontal = FolioTokens.gutter, vertical = 2.dp),
+                            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
+                        )
                     }
                 } else {
                     LibraryFilterChips(
@@ -766,18 +817,31 @@ fun LibraryScreen(
     val searchPinned = bookSearchActive || mangaSearchActive || documentSearchActive
 
     Box(modifier = Modifier.fillMaxSize()) {
-        when {
-            documentMode && documentSelectionActive -> {
-                com.folio.reader.ui.components.FolioTopBar(
-                    title = "${selectedDocumentIds.size} selected",
-                    collapse = headerState.collapse,
-                    modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
-                    navigationIcon = {
-                        IconButton(onClick = { documentLibraryViewModel?.clearSelection() }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear selection")
-                        }
-                    },
-                    actions = {
+        // One bar retains its material and action layout when selection expands the controls.
+        val selectionActive = documentMode && documentSelectionActive || mangaMode && mangaSelActive ||
+            !mangaMode && !documentMode && isSelectionMode
+        com.folio.reader.ui.components.FolioTopBar(
+            title = when {
+                documentMode && documentSelectionActive -> "${selectedDocumentIds.size} selected"
+                mangaMode && mangaSelActive -> "${mangaSelIds.size} selected"
+                !mangaMode && !documentMode && isSelectionMode -> "${selectedBooks.size} selected"
+                else -> "Library"
+            },
+            collapse = if (searchPinned) 0f else headerState.collapse,
+            modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
+            navigationIcon = if (selectionActive) ({
+                IconButton(onClick = {
+                    when {
+                        documentMode -> documentLibraryViewModel?.clearSelection()
+                        mangaMode -> mangaLibraryViewModel?.clearSelection()
+                        else -> viewModel.clearSelection()
+                    }
+                }) { Icon(Icons.Filled.Close, contentDescription = "Clear selection") }
+            }) else null,
+            rail = railContent,
+            actions = {
+                when {
+                    documentMode && documentSelectionActive -> {
                         IconButton(onClick = {
                             onShareDocuments(selectedDocumentIds)
                             documentLibraryViewModel?.clearSelection()
@@ -787,24 +851,9 @@ fun LibraryScreen(
                         IconButton(onClick = { documentLibraryViewModel?.requestBulkCategories() }) {
                             Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Set categories")
                         }
-                    },
-                    rail = railContent
-                )
-            }
-            mangaMode && mangaSelActive -> {
-                // Selection mode swaps the regular chrome for bulk actions in the same
-                // bar — no extra block, no layout shift below.
-                com.folio.reader.ui.components.FolioTopBar(
-                    title = "${mangaSelIds.size} selected",
-                    collapse = headerState.collapse,
-                    modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
-                    bottomRule = false,
-                    navigationIcon = {
-                        IconButton(onClick = { mangaLibraryViewModel?.clearSelection() }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear selection")
-                        }
-                    },
-                    actions = {
+
+                    }
+                    mangaMode && mangaSelActive -> {
                         IconButton(onClick = { mangaLibraryViewModel?.requestBulkCategories() }) {
                             Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Set categories")
                         }
@@ -820,21 +869,9 @@ fun LibraryScreen(
                         }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Remove from library", tint = FolioTheme.colors.error)
                         }
-                    },
-                )
-            }
-            !mangaMode && !documentMode && isSelectionMode -> {
-                // Books bulk-selection swaps the same bar, so the tab row below never moves.
-                com.folio.reader.ui.components.FolioTopBar(
-                    title = "${selectedBooks.size} selected",
-                    collapse = headerState.collapse,
-                    modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
-                    navigationIcon = {
-                        IconButton(onClick = { viewModel.clearSelection() }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear selection")
-                        }
-                    },
-                    actions = {
+
+                    }
+                    !mangaMode && !documentMode && isSelectionMode -> {
                         // Add to collections first: it is the reason selection
                         // exists on a shelf — the same Label action the manga and
                         // document selection bars lead with.
@@ -847,37 +884,33 @@ fun LibraryScreen(
                         }) {
                             Icon(Icons.Filled.Share, contentDescription = "Share files")
                         }
-                        IconButton(onClick = {
-                            onSetBookStatus(selectedBooks, BookStatus.READING)
-                            viewModel.clearSelection()
-                        }) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = "Mark as reading")
+                        Box {
+                            IconButton(onClick = { bookSelectionActionsOpen = true }) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "Selected book actions")
+                            }
+                            com.folio.reader.ui.components.FolioMenu(
+                                expanded = bookSelectionActionsOpen,
+                                onDismissRequest = { bookSelectionActionsOpen = false },
+                            ) {
+                                FolioMenuItem(text = { Text("Mark as reading") }, onClick = {
+                                    bookSelectionActionsOpen = false
+                                    onSetBookStatus(selectedBooks, BookStatus.READING)
+                                    viewModel.clearSelection()
+                                })
+                                FolioMenuItem(text = { Text("Mark as finished") }, onClick = {
+                                    bookSelectionActionsOpen = false
+                                    onSetBookStatus(selectedBooks, BookStatus.FINISHED)
+                                    viewModel.clearSelection()
+                                })
+                                FolioMenuItem(text = { Text("Delete books and files", color = FolioTheme.colors.error) }, onClick = {
+                                    bookSelectionActionsOpen = false
+                                    if (selectedBooks.isNotEmpty()) bookDeletionRequest = selectedBooks.toSet() to ""
+                                })
+                            }
                         }
-                        IconButton(onClick = {
-                            onSetBookStatus(selectedBooks, BookStatus.FINISHED)
-                            viewModel.clearSelection()
-                        }) {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = "Mark as finished")
-                        }
-                        IconButton(onClick = {
-                            onDeleteBooks(selectedBooks)
-                            viewModel.clearSelection()
-                        }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete books", tint = FolioTheme.colors.error)
-                        }
-                    },
-                    rail = railContent
-                )
-            }
-            else -> {
-            com.folio.reader.ui.components.FolioTopBar(
-                // The screen's own name. "Folio" belongs on Home, where the mark and
-                // the wordmark form the masthead; repeating it here left the library
-                // as the only top-level screen that never said what it was.
-                title = "Library",
-                collapse = if (searchPinned) 0f else headerState.collapse,
-                modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
-                actions = {
+
+                    }
+                    else -> {
                     if (syncState != null && syncNeedsAttention) {
                         com.folio.reader.ui.components.SyncStatusBadge(
                             syncState = syncState,
@@ -1032,6 +1065,20 @@ fun LibraryScreen(
                                         onBooksViewModeChange(LibraryViewModel.ViewMode.entries[index])
                                     },
                                 )
+                                if (booksViewMode == LibraryViewModel.ViewMode.GRID) {
+                                    HorizontalDivider()
+                                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                        Text("Cover size", style = FolioTheme.typography.labelMedium)
+                                        androidx.compose.material3.Slider(
+                                            value = coverSize, onValueChange = viewModel::setCoverSize,
+                                            onValueChangeFinished = viewModel::saveCoverSize,
+                                            valueRange = 88f..176f,
+                                            modifier = Modifier.semantics { contentDescription = "Library cover size" },
+                                        )
+                                        Text("Smaller covers show more titles. Text keeps its size.",
+                                            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                                    }
+                                }
                                 com.folio.reader.ui.components.FolioMenuLabel("Sort")
                                 bookFriendlyNames.forEach { (option, label) ->
                                     FolioMenuItem(
@@ -1179,16 +1226,11 @@ fun LibraryScreen(
                             }
                         }
                     }
-                },
-                // One rail instead of three stacked rows. The Library mode switch
-                // leads the same scrollable row the filters live on, and the whole
-                // row folds up under the bar as the shelf scrolls. All three modes
-                // — manga included, since §17 — put their chrome here, so a switch
-                // never changes the header's structure underneath the shelf.
-                rail = railContent,
-            )
-            }
-        }
+
+                    }
+                }
+            },
+        )
 
         // The shelf passes its scroll up to the masthead through nested scroll, so no
         // grid or list had to hoist its own state to get the collapse. It now runs
@@ -1265,6 +1307,7 @@ fun LibraryScreen(
                             LibraryMode.DOCUMENTS -> shelfStateHolder.SaveableStateProvider("documents") {
                                 DocumentLibraryContent(
                                     state = documentState,
+                                    categoryId = selectedDocumentCategory,
                                     selectedIds = selectedDocumentIds,
                                     isSelectionMode = documentSelectionActive,
                                     onImport = onDocumentImportClick,
@@ -1280,7 +1323,13 @@ fun LibraryScreen(
                                     },
                                     onToggleSelection = {
                                         documentLibraryViewModel?.toggleSelection(it)
-                                    }
+                                    },
+                                    onShare = { onShareDocuments(setOf(it.id)) },
+                                    onRetry = { documentLibraryViewModel?.retry() },
+                                    onClearFilters = {
+                                        documentLibraryViewModel?.setQuery("")
+                                        documentLibraryViewModel?.setFormatFilter(null)
+                                    },
                                 )
                             }
                             LibraryMode.BOOKS -> shelfStateHolder.SaveableStateProvider("books") {
@@ -1314,6 +1363,13 @@ fun LibraryScreen(
                                                 // same empty answer.
                                                  noStrongMatch = controller.noStrongMatch,
                                                  searching = controller.searching,
+                                                 semanticUnavailable = controller.semanticUnavailable,
+                                                 failure = controller.failure,
+                                                 resultQuery = controller.resultQuery,
+                                                 resultScope = controller.resultScope,
+                                                 resultMode = controller.resultMode,
+                                                 listState = controller.state.listState,
+                                                 expandedKeyState = controller.state.expandedKeyState,
                                                  onOpenTitle = onBookDetailClick,
                                                  onOpenHit = onOpenBookHit,
                                                  modifier = Modifier.fillMaxSize(),
@@ -1358,7 +1414,8 @@ fun LibraryScreen(
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                             com.folio.reader.ui.components.EmptyState(
                                                 icon = Icons.Filled.Search,
-                                                headline = "No matches for \"$queryText\"",
+                                                headline = "No titles or authors for \"$queryText\"",
+                                                body = "This searches the current shelf with its active filters. Choose Passages to search text across all books.",
                                             )
                                         }
                                     } else {
@@ -1383,6 +1440,7 @@ fun LibraryScreen(
                                                 books = displayed,
                                                 libraryEmpty = allBooks.isEmpty(),
                                                 viewMode = booksViewMode,
+                                                coverSize = coverSize,
                                                 selectedBooks = selectedBooks,
                                                 isSelectionMode = isSelectionMode,
                                                 preserveFeaturedDuringSelection = preserveFeaturedBookDuringSelection,
@@ -1392,7 +1450,7 @@ fun LibraryScreen(
                                                     else onBookDetailClick(it)
                                                 },
                                                 onBookLongClick = { viewModel.toggleSelection(it.id) },
-                                                onDeleteBook = { bookToDelete = it },
+                                                onDeleteBook = { bookDeletionRequest = setOf(it.id) to it.title },
                                                 onImportClick = onImportClick
                                             )
                                         }
@@ -1699,49 +1757,82 @@ internal fun BookCollectionPickerDialog(
 @Composable
 private fun DocumentLibraryContent(
     state: DocumentLibraryState,
+    categoryId: String?,
     selectedIds: Set<String>,
     isSelectionMode: Boolean,
     onImport: () -> Unit,
     onOpen: (Document) -> Unit,
     onDelete: (Document) -> Unit,
     onCategories: (Document) -> Unit,
-    onToggleSelection: (String) -> Unit
+    onToggleSelection: (String) -> Unit,
+    onShare: (Document) -> Unit,
+    onRetry: () -> Unit,
+    onClearFilters: () -> Unit,
 ) {
+    // Retain only this search/category's last successful view, never another shelf's files.
+    var retainedItems by remember(state.query, state.formatFilter, categoryId) {
+        mutableStateOf(emptyList<DocumentLibraryItem>())
+    }
+    androidx.compose.runtime.SideEffect {
+        if (!state.isLoading && state.errorMessage == null) retainedItems = state.items
+    }
+    val visibleItems = if (state.errorMessage != null) retainedItems else state.items
+    val filtered = state.query.isNotBlank() || state.formatFilter != null
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when {
-            state.isLoading || state.isImporting -> com.folio.reader.ui.components.LoadingPlaceholder(Modifier.fillMaxSize())
-            state.errorMessage != null -> com.folio.reader.ui.components.EmptyState(
+            visibleItems.isEmpty() && (state.isLoading || state.isImporting) -> com.folio.reader.ui.components.LoadingPlaceholder(Modifier.fillMaxSize())
+            visibleItems.isEmpty() && state.errorMessage != null -> com.folio.reader.ui.components.EmptyState(
                 icon = Icons.Outlined.ErrorOutline,
                 headline = "Couldn't load documents",
-                body = state.errorMessage
+                body = state.errorMessage,
+                action = { Button(onClick = onRetry) { Text("Retry") } },
             )
-            state.items.isEmpty() -> com.folio.reader.ui.components.EmptyState(
+            visibleItems.isEmpty() -> com.folio.reader.ui.components.EmptyState(
                 icon = Icons.AutoMirrored.Outlined.MenuBook,
-                headline = if (state.query.isBlank()) "No documents in category" else "No matching documents",
-                body = if (state.query.isBlank()) "Import a document or choose another category" else "Try a different title, filename, author, description, or format",
-                action = if (state.query.isBlank()) ({
-                    Button(onClick = onImport) { Text("Import a document") }
-                }) else null
+                headline = if (filtered) "No matching documents" else "No documents in category",
+                body = if (filtered) "Clear the search or format filter, or choose another category."
+                    else "Import a document or choose another category.",
+                action = {
+                    Button(onClick = if (filtered) onClearFilters else onImport) {
+                        Text(if (filtered) "Clear filters" else "Import a document")
+                    }
+                },
             )
             else -> when (state.viewMode) {
                 DocumentViewMode.GRID -> DocumentGrid(
-                    items = state.items,
+                    items = visibleItems,
                     selectedIds = selectedIds,
                     isSelectionMode = isSelectionMode,
                     onOpen = onOpen,
                     onDelete = onDelete,
                     onCategories = onCategories,
-                    onToggleSelection = onToggleSelection
+                    onToggleSelection = onToggleSelection,
+                    onShare = onShare,
                 )
                 DocumentViewMode.LIST -> DocumentList(
-                    items = state.items,
+                    items = visibleItems,
                     selectedIds = selectedIds,
                     isSelectionMode = isSelectionMode,
                     onOpen = onOpen,
                     onDelete = onDelete,
                     onCategories = onCategories,
-                    onToggleSelection = onToggleSelection
+                    onToggleSelection = onToggleSelection,
+                    onShare = onShare,
                 )
+            }
+        }
+        if (visibleItems.isNotEmpty() && (state.errorMessage != null || state.isImporting)) {
+            com.folio.reader.ui.components.FolioPaperSheet(
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(bottom = LocalFolioBarInset.current),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(state.errorMessage ?: "Importing documents; your library is still available.",
+                        modifier = Modifier.weight(1f), style = FolioTheme.typography.bodySmall,
+                        color = FolioTheme.colors.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (state.errorMessage != null) TextButton(onClick = onRetry) { Text("Retry") }
+                }
             }
         }
     }
@@ -1752,6 +1843,7 @@ private fun LibraryContent(
     books: List<Book>?,
     libraryEmpty: Boolean,
     viewMode: LibraryViewModel.ViewMode,
+    coverSize: Float,
     selectedBooks: Set<String>,
     isSelectionMode: Boolean,
     preserveFeaturedDuringSelection: Boolean,
@@ -1841,6 +1933,7 @@ private fun LibraryContent(
                                 isSelectionMode = isSelectionMode,
                                 finishEstimates = finishEstimates,
                                 preserveFeaturedDuringSelection = preserveFeaturedDuringSelection,
+                                coverSize = coverSize,
                             )
 
                             LibraryViewModel.ViewMode.LIST -> BookList(

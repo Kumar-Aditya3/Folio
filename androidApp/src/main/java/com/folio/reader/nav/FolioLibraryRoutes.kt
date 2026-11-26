@@ -126,8 +126,8 @@ fun HomeRoute(navModel: FolioNavModelImpl) {
                 onOpenReview = { navController.navigate(FolioDestination.reader(it)) },
                 onOpenBookDetail = { navController.navigate(FolioDestination.bookDetail(it)) },
                 onImportClick = { navModel.callbacks.onImportEpubs() },
-                onOpenStats = { navController.navigate(FolioRoutes.STATS) },
-                onOpenLibrary = { navController.navigate(FolioRoutes.LIBRARY) },
+                onOpenStats = { navController.goToTopLevelTab(FolioRoutes.STATS) },
+                onOpenLibrary = { navController.goToTopLevelTab(FolioRoutes.LIBRARY) },
                 onOpenExclusions = {
                     navController.navigate(FolioDestination.settings(com.folio.reader.settings.FolioSettingsCategory.STATS))
                 },
@@ -179,7 +179,7 @@ fun HomeRoute(navModel: FolioNavModelImpl) {
 fun LibraryRoute(
     navModel: FolioNavModelImpl,
     onOpenReader: (String) -> Unit,
-    onOpenReaderAt: (String, Int?, Float?) -> Unit,
+    onOpenReaderAt: (com.folio.reader.ui.search.BookHit) -> Unit,
     onOpenDocument: (String) -> Unit,
     onOpenBookDetail: (String) -> Unit,
     onOpenSearch: () -> Unit,
@@ -269,9 +269,7 @@ fun LibraryRoute(
         bookSearchActive = navModel.bookSearchActive,
         onBookSearchActiveChange = { navModel.bookSearchActive = it },
         bookSearchController = navModel.bookSearchController,
-        onOpenBookHit = { hit ->
-            onOpenReaderAt(hit.book.id, hit.spineIndex.takeIf { it >= 0 }, hit.startFraction.takeIf { it >= 0f })
-        },
+        onOpenBookHit = onOpenReaderAt,
         documentSearchActive = navModel.documentSearchActive,
         onDocumentSearchActiveChange = { navModel.documentSearchActive = it },
         onSettingsClick = onOpenSettings,

@@ -35,8 +35,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.reader.model.Book
+import com.folio.reader.model.Bookmark
 import com.folio.reader.model.Collection
 import com.folio.reader.model.Highlight
+import com.folio.reader.model.Note
+import com.folio.reader.model.ReaderPassageTarget
 import com.folio.reader.model.ReadingSession
 import com.folio.reader.model.Series
 import com.folio.reader.ui.components.FolioEyebrow
@@ -45,6 +48,7 @@ import com.folio.reader.ui.components.StatCard
 import com.folio.reader.ui.components.chartStagger
 import com.folio.reader.ui.components.finishEstimate
 import com.folio.reader.ui.components.folioPanel
+import com.folio.reader.ui.components.folioReference
 import com.folio.reader.ui.components.readingPaceWordsPerDay
 import com.folio.reader.ui.components.rememberEntryProgress
 import com.folio.reader.ui.components.folioVeil
@@ -239,9 +243,6 @@ private fun ReadingActionSection(
 internal fun StatsRow(
     sessionsCount: Int,
     wordsRead: Long,
-    highlightsCount: Int,
-    bookmarksCount: Int,
-    notesCount: Int
 ) {
     Column(
         modifier = Modifier
@@ -265,29 +266,6 @@ internal fun StatsRow(
             StatCard(
                 title = "Words",
                 value = formatCount(wordsRead),
-                modifier = Modifier.weight(1f),
-                color = FolioTheme.colors.primary
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            StatCard(
-                title = "Highlights",
-                value = "$highlightsCount",
-                modifier = Modifier.weight(1f),
-                color = FolioTheme.colors.primary
-            )
-            StatCard(
-                title = "Bookmarks",
-                value = "$bookmarksCount",
-                modifier = Modifier.weight(1f),
-                color = FolioTheme.colors.primary
-            )
-            StatCard(
-                title = "Notes",
-                value = "$notesCount",
                 modifier = Modifier.weight(1f),
                 color = FolioTheme.colors.primary
             )
@@ -316,6 +294,82 @@ internal fun formatCount(count: Long): String {
         count >= 1_000_000 -> "%.1fM".format(count / 1_000_000.0)
         count >= 1_000 -> "%.1fK".format(count / 1_000.0)
         else -> count.toString()
+    }
+}
+
+internal data class BookSavedEntry(
+    val key: String,
+    val kind: String,
+    val text: String,
+    val target: ReaderPassageTarget,
+    val savedAt: kotlinx.datetime.Instant,
+) {
+    val openLabel: String? get() = when {
+        !target.locator.isNullOrBlank() -> "Open passage"
+        target.spineIndex != null -> "Open chapter"
+        else -> null
+    }
+}
+
+internal fun bookSavedEntries(
+    highlights: List<Highlight>,
+    bookmarks: List<Bookmark>,
+    notes: List<Note>,
+): List<BookSavedEntry> {
+    val activeHighlights = highlights.filterNot { it.isDeleted }
+    val highlightsByNote = activeHighlights.mapNotNull { h -> h.noteId?.let { it to h } }.toMap()
+    return buildList {
+        activeHighlights.forEach { h ->
+            val locator = h.startLocator.takeIf { it.isNotBlank() }
+            add(BookSavedEntry("highlight:${h.id}", "Highlight", h.selectedText,
+                ReaderPassageTarget(h.bookId, h.spineIndex, locator, h.id.takeIf { locator != null }), h.createdAt))
+        }
+        bookmarks.filterNot { it.isDeleted }.forEach { b ->
+            add(BookSavedEntry("bookmark:${b.id}", "Bookmark", b.label?.takeIf { it.isNotBlank() } ?: "Saved reading position",
+                ReaderPassageTarget(b.bookId, b.spineIndex, b.locator), b.createdAt))
+        }
+        notes.filterNot { it.isDeleted }.forEach { n ->
+            val highlight = highlightsByNote[n.id]
+            val highlightLocator = highlight?.startLocator?.takeIf { it.isNotBlank() }
+            val spineIndex = if (highlightLocator != null) highlight?.spineIndex else n.spineIndex ?: highlight?.spineIndex
+            add(BookSavedEntry("note:${n.id}", "Note", n.content,
+                ReaderPassageTarget(n.bookId, spineIndex, highlightLocator ?: n.locator,
+                    highlight?.id?.takeIf { highlightLocator != null }), n.updatedAt))
+        }
+    }.sortedByDescending { it.savedAt }
+}
+
+@Composable
+internal fun BookSavedRow(entry: BookSavedEntry, onOpenPassage: ((ReaderPassageTarget) -> Unit)?) {
+    var expanded by remember(entry.key) { mutableStateOf(false) }
+    var overflows by remember(entry.key) { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space1)
+            .folioReference().padding(FolioTokens.space3),
+        verticalArrangement = Arrangement.spacedBy(FolioTokens.space1),
+    ) {
+        Text(
+            listOfNotNull(entry.kind, entry.target.spineIndex?.let { "Section ${it + 1}" }).joinToString(" / "),
+            style = FolioTheme.typography.labelSmall,
+            color = FolioTheme.colors.onSurfaceVariant,
+        )
+        Text(
+            entry.text,
+            style = FolioTheme.typography.bodyMedium,
+            color = FolioTheme.colors.onSurface,
+            maxLines = if (expanded) Int.MAX_VALUE else 5,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
+        )
+        if (expanded || overflows) {
+            androidx.compose.material3.TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "Show less" else "Show full text")
+            }
+        }
+        val openLabel = entry.openLabel
+        if (onOpenPassage != null && openLabel != null) {
+            androidx.compose.material3.TextButton(onClick = { onOpenPassage(entry.target) }) { Text(openLabel) }
+        }
     }
 }
 

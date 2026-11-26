@@ -37,6 +37,17 @@ class SettingsMergeTest {
 
     private val json = Json { encodeDefaults = false; ignoreUnknownKeys = true }
 
+    @Test fun retiredVisualExperimentSettingsDoNotResetExistingPreferences() {
+        val restored = json.decodeFromString(ReaderSettings.serializer(), """
+            {"fontSize":23.0,"dailyGoalMinutes":45,"visualExperiments":{
+                "vinylCrate":true,"explodingBook":true,"passageConstellation":true,
+                "bookmarkRibbon":true,"bookDominoes":true}}
+        """.trimIndent())
+        assertEquals(23f, restored.fontSize)
+        assertEquals(45, restored.dailyGoalMinutes)
+        assertEquals(false, encode(restored).containsKey("visualExperiments"))
+    }
+
     private fun encode(settings: ReaderSettings): JsonObject =
         json.encodeToJsonElement(ReaderSettings.serializer(), settings).jsonObject
 
@@ -110,6 +121,8 @@ class SettingsMergeTest {
         // every field must be non-default or the field-count guard in
         // everyFieldIsDiffedAndApplied would pass vacuously for a field this fixture forgot.
         minimalLiquidGlass = true,
+        materials = com.folio.reader.settings.MaterialPreferences(enabled = true,
+            finish = com.folio.reader.settings.MaterialFinish.OPAL),
         // wideGamutColor defaults to true, so the non-default fixture value is false —
         // omitting it would fail the field-count guard below by one.
         wideGamutColor = false,

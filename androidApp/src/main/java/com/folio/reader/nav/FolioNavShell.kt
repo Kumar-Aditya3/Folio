@@ -2,12 +2,14 @@ package com.folio.reader.nav
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -43,21 +45,22 @@ import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.atmosphere
 import com.folio.reader.ui.theme.LocalFolioBarInset
+import com.folio.reader.ui.theme.LocalMotion
 import com.folio.reader.ui.theme.navCapsuleFill
 import com.folio.reader.ui.theme.rememberFolioHaptics
+import com.folio.reader.ui.theme.rememberMotionEnabled
 import com.folio.reader.narration.narrationSwipeToDismiss
 
 /**
- * Navigation as a **floating capsule** rather than a full-width Material bar.
+ * Navigation as one floating glass ribbon with a moving bookmark crown.
  *
  * Why this is the right call here:
  *  - the page's atmosphere runs around it, so the app reads as one continuous
  *    environment instead of content-plus-toolbar;
  *  - it is glass (`folioVeil`) — the same material as everything else that sits
  *    *over* content: sheets, bars, panels;
- *  - the active item is marked by an accent pill **and** by its label appearing,
- *    so selection is legible by shape and by presence rather than by a few
- *    percent of tint.
+ *  - fixed, named targets surround a moving glass crown, so selection is legible
+ *    without moving the controls under the reader's hand.
  *
  * The capsule is anchored over the destination rather than occupying a layout
  * row, and the destination keeps its full height: the page passes *behind* the
@@ -81,9 +84,11 @@ fun FolioNavShell(
     content: @Composable () -> Unit
 ) {
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route ?: ""
+    val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     val narration = com.folio.reader.narration.LocalNarrationController.current
     val narrationState = narration?.state?.collectAsState()?.value
     val density = LocalDensity.current
+    var navigationHeight by remember { mutableStateOf(FolioTokens.navFloatHeight) }
     var narrationHeight by remember { mutableStateOf(76.dp) }
     val readerSurface = currentRoute in setOf(FolioRoutes.READER, FolioRoutes.MANGA_READER, FolioRoutes.DOCUMENT_READER)
     val showNarration = narrationState?.hasBook == true && !readerSurface &&
@@ -93,7 +98,7 @@ fun FolioNavShell(
     // know a floating bar exists.
     val systemBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val contentBottomInset =
-        systemBottomInset + FolioTokens.navFloatHeight + FolioTokens.navFloatInset * 2
+        systemBottomInset + navigationHeight + FolioTokens.navFloatInset * 2
 
     // Route tracking for the glass "stale backdrop" window on pushes (detail/reader): the incoming
     // screen's hazeSource registers a frame after the outgoing layer drops, so the capsule would
@@ -126,7 +131,10 @@ fun FolioNavShell(
         ambientTint?.to(ambientTint.canonical)
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val rail = showBottomBar && com.folio.reader.ui.components.useNavigationRail(maxWidth.value, maxHeight.value, density.fontScale)
+        val railWidth = (104f * density.fontScale.coerceIn(1f, 1.5f) + 24f).dp
+        val bottomBarVisible = showBottomBar && !rail
         // §16 liquid glass: the backdrop registry is provided by the host
         // (MainActivity) so the status banner — a sibling of this shell — sees it
         // too. Screens attach the source itself to their scrolling child
@@ -143,17 +151,18 @@ fun FolioNavShell(
         // LocalFolioBarInset to their own contentPadding, so their last row still
         // clears the glass while everything above it passes underneath.
         CompositionLocalProvider(
-            LocalFolioBarInset provides (if (showBottomBar) contentBottomInset else if (showNarration) systemBottomInset + 8.dp else 0.dp) +
+            LocalFolioBarInset provides (if (bottomBarVisible) contentBottomInset else if (showNarration) systemBottomInset + 8.dp else 0.dp) +
                 if (showNarration) narrationHeight else 0.dp,
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().padding(start = if (rail) railWidth else 0.dp)) {
                 content()
             }
         }
 
         if (showNarration && narration != null) {
             com.folio.reader.ui.components.FolioGlassPanel(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp)
-                .padding(bottom = if (showBottomBar) contentBottomInset else systemBottomInset + 8.dp)
+                .padding(start = if (rail) railWidth else 0.dp)
+                .padding(bottom = if (bottomBarVisible) contentBottomInset else systemBottomInset + 8.dp)
                 .narrationSwipeToDismiss(narrationState?.bookId, narration::stop),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                 com.folio.reader.narration.NarrationTransport(narration, {
@@ -162,7 +171,19 @@ fun FolioNavShell(
                 }, modifier = Modifier.onSizeChanged { size -> narrationHeight = with(density) { size.height.toDp() + 12.dp } })
             }
         }
-        if (showBottomBar) {
+        if (rail) {
+            val selected = folioNavBarItems.indexOfFirst { currentRoute == it.route ||
+                (it.route == FolioRoutes.MORE && currentRoute.startsWith("settings/")) }
+            val haptics = rememberFolioHaptics()
+            com.folio.reader.ui.components.FolioNavigationRail(folioNavBarItems, selected, { index ->
+                val item = folioNavBarItems[index]
+                if (index == selected) { haptics.play(FolioHaptic.ScrubTick); FolioTabReselect.select(item.route) }
+                else haptics.play(FolioHaptic.Commit)
+                navController.goToTopLevelTab(item.route)
+            }, Modifier.align(Alignment.CenterStart).padding(12.dp).navigationBarsPadding()
+                .heightIn(max = maxHeight - 24.dp), suppressBlur)
+        }
+        if (bottomBarVisible) {
             // §16 glass tier: when the capsule is actually blurring the page
             // beneath it, its fill steps down from the designed 0.9 to ~0.60 —
             // blur is what fixes the text bleed-through the 0.9 was calibrated
@@ -221,7 +242,7 @@ fun FolioNavShell(
             // It is the same idea as the masthead gaining glass on scroll, at the other
             // end of the page — and it now asks the field model for its lower endpoint
             // rather than holding the palette's, so the page thickens toward the colour
-            // the ground plane actually has. Same 0.80 alpha; only the hue moves.
+            // the ground plane actually has. A light dissolve keeps the ribbon floating.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -230,7 +251,7 @@ fun FolioNavShell(
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
-                            1f to folioFieldBottom(atmos).copy(alpha = 0.80f),
+                            1f to folioFieldBottom(atmos).copy(alpha = 0.42f),
                         )
                     )
             )
@@ -242,8 +263,9 @@ fun FolioNavShell(
                     // gesture grows — the chrome folding out of the way of the
                     // page the reader is heading back to.
                     .graphicsLayer {
-                        alpha = 1f - (backProgress * 0.6f).coerceIn(0f, 1f)
-                        val scale = 1f - (backProgress * 0.10f).coerceIn(0f, 1f)
+                        val progress = if (motion && backProgress.isFinite()) backProgress.coerceIn(0f, 1f) else 0f
+                        alpha = 1f - progress * 0.6f
+                        val scale = 1f - progress * 0.10f
                         scaleX = scale
                         scaleY = scale
                     }
@@ -262,6 +284,9 @@ fun FolioNavShell(
             ) {
                 val navHaptics = rememberFolioHaptics()
                 com.folio.reader.ui.components.FolioNavigationCapsule(
+                    modifier = Modifier.onSizeChanged { size ->
+                        navigationHeight = with(density) { size.height.toDp() }
+                    },
                     items = folioNavBarItems,
                     selectedIndex = selectedIndex,
                     suppressBlur = suppressBlur,

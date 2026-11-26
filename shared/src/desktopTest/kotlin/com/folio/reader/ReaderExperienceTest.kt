@@ -70,7 +70,8 @@ class ReaderExperienceTest {
     @Test fun workingPaneOpacityRemainsMonotonicAndHasAnExactSolidEndpoint() {
         assertEquals(1f, readerWorkspaceFill(1f))
         assertEquals(0f, readerWorkspaceFill(0f))
-        assertTrue(readerWorkspaceFill(.9f) > .95f)
+        assertTrue(readerWorkspaceFill(.9f) >= .998f)
+        assertEquals(readerWorkspaceFill(.9f), readerWorkspaceFill(Float.NaN))
         assertTrue((0..100).map { readerWorkspaceFill(it / 100f) }.zipWithNext().all { (a, b) -> b >= a })
     }
 

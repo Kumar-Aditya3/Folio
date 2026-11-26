@@ -23,14 +23,17 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.sin
 
+private data class ReminderDraft(val position: ReadingPosition, val chapter: String, val excerpt: String, val text: String)
+
 @Composable fun ReaderSavedTools() {
     val session = LocalReaderExperience.current ?: return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text("Keep the reading with you", style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
+        com.folio.reader.ui.reader.ReaderToolDisclosure("Journal & reminders") {
         FlowRow {
             TextButton(onClick = { session.journal() }) { Text("Export reading journal") }
             TextButton(enabled = session.sources.isNotEmpty(), onClick = { session.showSequence = true }) { Text("Select for export") }
             TextButton(onClick = { session.showReminder = true }) { Text("Leave myself a reminder") }
+        }
         }
     }
 }
@@ -39,6 +42,8 @@ import kotlin.math.sin
     reflection: ReflectionInvitation? = null, onSaveReflection: (String) -> Unit = {}, onDismissReflection: () -> Unit = {},
     onOpenReturn: (ReadingReturnContext) -> Unit = {}) {
     val env = session.environment
+    var reminderDraft by remember(session) { mutableStateOf<ReminderDraft?>(null) }
+    val reflectionDrafts = remember(session) { mutableStateMapOf<String, String>() }
     var recentNote by remember(session) { mutableStateOf<String?>(null) }
     LaunchedEffect(session.returnCard) {
         val id = session.returnCard?.bookId
@@ -58,15 +63,28 @@ import kotlin.math.sin
     } }
     if (session.showReminder && env != null) {
         val context = env.repository.state.collectAsState().value.returns.firstOrNull { it.bookId == session.position?.bookId }
-        var text by remember { mutableStateOf(context?.reminder.orEmpty()) }
-        ExperienceDialog("A note for next time", { session.showReminder = false }) {
-            Text("Leave a thought beside the place you are reading.", style = FolioTheme.typography.bodyMedium)
+        val source = remember(session.position?.bookId) {
+            reminderDraft?.takeIf { it.position.bookId == session.position?.bookId } ?: session.position?.let {
+                ReminderDraft(it, session.chapters.getOrNull(session.chapterIndex)?.title.orEmpty(),
+                    session.latestExcerpt, context?.reminder.orEmpty())
+            }
+        }
+        var text by remember(source) { mutableStateOf(source?.text.orEmpty()) }
+        val retain = { reminderDraft = source?.copy(text = text); session.showReminder = false }
+        ExperienceDialog("A note for next time", retain) {
+            source?.let {
+                Text(it.chapter, style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+                if (it.excerpt.isNotBlank()) Text(it.excerpt, style = FolioTheme.typography.bodyMedium,
+                    maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), minLines = 3, label = { Text("Remind me…") })
-            Row {
-                Button(onClick = {
-                    val position = session.position ?: return@Button
-                    val chapter = session.chapters.getOrNull(session.chapterIndex)?.title.orEmpty()
-                    val excerpt = session.latestExcerpt
+            Text("Closing keeps this draft and its source while you stay in the reader.",
+                style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = source != null, onClick = {
+                    val position = source?.position ?: return@Button
+                    val chapter = source.chapter
+                    val excerpt = source.excerpt
                     val reminder = text.trim()
                     env.perform {
                         val old = repository.state.value.returns.firstOrNull { it.bookId == position.bookId }
@@ -80,9 +98,11 @@ import kotlin.math.sin
                         } else if (old?.reminderNoteId != null) notes.deleteNote(old.reminderNoteId)
                         repository.saveReturn(ReadingReturnContext(position.bookId, position.copy(previousPosition = null), chapter, excerpt, reminder, System.currentTimeMillis(), id.takeIf { reminder.isNotBlank() }))
                     }
-                    session.showReminder = false
+                    reminderDraft = null; session.showReminder = false
                 }) { Text("Save reminder") }
-                TextButton(onClick = { text = "" }) { Text("Clear") }
+                TextButton(onClick = retain) { Text("Keep draft") }
+                TextButton(onClick = { reminderDraft = null; session.showReminder = false }) { Text("Discard draft") }
+                if (context?.reminder?.isNotBlank() == true) TextButton(onClick = { text = "" }) { Text("Clear text") }
             }
         }
     }
@@ -99,10 +119,21 @@ import kotlin.math.sin
         }
     }
     reflection?.let { invitation ->
-        var text by remember(invitation) { mutableStateOf("") }
-        if (session.reflectionEditor) ExperienceDialog("What stayed with you?", { session.reflectionEditor = false; onDismissReflection() }) {
-            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), minLines = 4, label = { Text("My reflection") })
-            Button(enabled = text.isNotBlank(), onClick = { onSaveReflection(text.trim()) }) { Text("Keep reflection") }
+        val key = "${invitation.bookId}:${invitation.chapterId}:${invitation.sessionId}"
+        val text = reflectionDrafts[key].orEmpty()
+        val retain = { session.reflectionEditor = false }
+        if (session.reflectionEditor) ExperienceDialog("What stayed with you?", retain) {
+            Text(invitation.chapter, style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+            OutlinedTextField(text, { reflectionDrafts[key] = it }, Modifier.fillMaxWidth(), minLines = 4, label = { Text("My reflection") })
+            Text("Closing keeps your draft with this chapter while you stay in the reader.",
+                style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = text.isNotBlank(), onClick = {
+                    reflectionDrafts.remove(key); session.reflectionEditor = false; onSaveReflection(text.trim())
+                }) { Text("Keep reflection") }
+                TextButton(onClick = retain) { Text("Keep draft") }
+                TextButton(onClick = { reflectionDrafts.remove(key); session.reflectionEditor = false; onDismissReflection() }) { Text("Discard draft") }
+            }
         }
     }
 }

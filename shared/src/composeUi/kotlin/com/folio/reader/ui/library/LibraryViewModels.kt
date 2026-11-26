@@ -52,6 +52,20 @@ class LibraryViewModel(
     fun keepVisible(): AutoCloseable = visibility.acquire()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val _coverSize = MutableStateFlow(DEFAULT_COVER_SIZE)
+    val coverSize: StateFlow<Float> = _coverSize
+    private val coverSizeLock = Any()
+    private var coverSizeEdited = false
+    private val coverSizeWrites = kotlinx.coroutines.channels.Channel<Float>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        .also { writes -> scope.launch { for (size in writes) {
+            try { settingsRepository?.setRaw(COVER_SIZE_KEY, size.toString()) }
+            catch (failure: Exception) { if (failure is kotlinx.coroutines.CancellationException) throw failure }
+        } } }
+
+    fun setCoverSize(size: Float) = synchronized(coverSizeLock) {
+        coverSizeEdited = true; _coverSize.value = normalizedCoverSize(size)
+    }
+    fun saveCoverSize() { coverSizeWrites.trySend(_coverSize.value) }
 
     /** Books bulk-selection; hoisted so system back can clear it instead of exiting. */
     val selectedBookIds = MutableStateFlow<Set<String>>(emptySet())
@@ -175,6 +189,12 @@ class LibraryViewModel(
     }
 
     init {
+        scope.launch {
+            val restored = runCatching { settingsRepository?.getRaw(COVER_SIZE_KEY)?.toFloatOrNull() }.getOrNull()
+            synchronized(coverSizeLock) {
+                if (!coverSizeEdited && restored != null) _coverSize.value = normalizedCoverSize(restored)
+            }
+        }
         // Self-heal exactly like DocumentLibraryViewModel: seed Main and shelve
         // every collection-less book the moment this screen is reached, so the
         // rail never depends on the app-start hook having run (or survived) —

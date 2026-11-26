@@ -299,7 +299,7 @@ class FolioNavModelImpl(internal var activity: MainActivity) : FolioNavModel {
         )
     }
     val mangaBrowseVM by lazy {
-        com.folio.reader.ui.manga.BrowseViewModel(graph.mangaBackend, graph.mangaRepository)
+        com.folio.reader.ui.manga.BrowseViewModel(graph.mangaBackend, graph.mangaRepository, graph.settingsRepository)
     }
     /**
      * Cold-start warm-up: start every tab's eager collection now, in parallel
@@ -437,7 +437,7 @@ class FolioNavModelImpl(internal var activity: MainActivity) : FolioNavModel {
     @Composable
     override fun libraryContent(
         onOpenReader: (String) -> Unit,
-        onOpenReaderAt: (String, Int?, Float?) -> Unit,
+        onOpenReaderAt: (com.folio.reader.ui.search.BookHit) -> Unit,
         onOpenDocument: (String) -> Unit,
         onOpenBookDetail: (String) -> Unit,
         onOpenSearch: () -> Unit,
@@ -499,13 +499,14 @@ class FolioNavModelImpl(internal var activity: MainActivity) : FolioNavModel {
         bookId: String,
         onBack: () -> Unit,
         onStartReading: () -> Unit,
-        onOpenTags: () -> Unit
-    ) = BookDetailRoute(this, bookId, onBack, onStartReading, onOpenTags)
+        onOpenTags: () -> Unit,
+        onOpenPassage: (com.folio.reader.model.ReaderPassageTarget) -> Unit,
+    ) = BookDetailRoute(this, bookId, onBack, onStartReading, onOpenTags, onOpenPassage)
 
     @Composable
     override fun searchContent(
         onBack: () -> Unit,
-        onOpenReader: (String, Int?, Float?) -> Unit,
+        onOpenReader: (com.folio.reader.ui.search.BookHit) -> Unit,
         contentBookId: String?,
     ) = SearchRoute(this, onBack, onOpenReader, contentBookId)
 

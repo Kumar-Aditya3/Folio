@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import com.folio.reader.ui.components.FolioMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -471,6 +475,13 @@ internal fun MangaListItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
+                .then(if (selected) Modifier.background(FolioTheme.colors.primaryContainer, FolioShapes.inset) else Modifier)
+                .semantics {
+                    if (inSelectionMode) {
+                        this.selected = selected
+                        stateDescription = if (selected) "Selected" else "Not selected"
+                    }
+                }
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = { if (inSelectionMode) onLongClick() else menuOpen = true }
@@ -509,6 +520,14 @@ internal fun MangaListItem(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (inSelectionMode) {
+                Icon(
+                    if (selected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (selected) FolioTheme.colors.primary else FolioTheme.colors.onSurfaceVariant,
+                    modifier = Modifier.padding(end = FolioTokens.space3).size(24.dp),
+                )
+            }
             MangaItemMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
@@ -527,6 +546,13 @@ internal fun MangaListItem(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (selected) Modifier.background(FolioTheme.colors.primaryContainer, FolioShapes.inset) else Modifier)
+                    .semantics {
+                        if (inSelectionMode) {
+                            this.selected = selected
+                            stateDescription = if (selected) "Selected" else "Not selected"
+                        }
+                    }
                     .folioPressable(rowInteraction, scaleTo = 0.99f)
                     .combinedClickable(
                         interactionSource = rowInteraction,
@@ -593,7 +619,14 @@ internal fun MangaListItem(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (unreadCount > 0) {
+                if (inSelectionMode) {
+                    Icon(
+                        if (selected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (selected) FolioTheme.colors.primary else FolioTheme.colors.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp),
+                    )
+                } else if (unreadCount > 0) {
                     Text(
                         "$unreadCount",
                         style = FolioTheme.typography.titleSmall,

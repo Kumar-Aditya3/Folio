@@ -136,10 +136,10 @@ fun SettingsCategoryScaffold(
                         top = topInset + FolioTokens.space2,
                         bottom = FolioTokens.spaceMovement,
                     ),
-                verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceMovement),
+                verticalArrangement = Arrangement.spacedBy(FolioTokens.space3),
             ) {
                 if (materialPreviewSettings != null) FolioMaterialsPreview(materialPreviewSettings)
-                if (livePreviewSettings != null) SettingsLivePreview(livePreviewSettings)
+                if (livePreviewSettings != null) SettingsLivePreview(livePreviewSettings, compact = true)
                 scrollBody()
             }
         } else {
@@ -158,13 +158,13 @@ fun SettingsCategoryScaffold(
                 top = topInset + FolioTokens.space2,
                 bottom = FolioTokens.spaceMovement,
             ),
-            verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceMovement)
+            verticalArrangement = Arrangement.spacedBy(FolioTokens.space3)
         ) {
             if (materialPreviewSettings != null) {
                 item { FolioMaterialsPreview(materialPreviewSettings) }
             }
             if (livePreviewSettings != null) {
-                item { SettingsLivePreview(livePreviewSettings) }
+                item { SettingsLivePreview(livePreviewSettings, compact = true) }
             }
             // Controls read as a group on a resting panel rather than floating loose on the
             // wallpaper — the live preview above keeps its own surface and stays separate.

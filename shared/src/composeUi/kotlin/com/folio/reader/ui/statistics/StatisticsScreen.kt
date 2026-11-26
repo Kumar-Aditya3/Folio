@@ -287,18 +287,22 @@ internal fun StatisticsContent(
             return@StatsPage
         }
 
-        // Open charts and ledgers carry the page; glass is reserved for two instruments.
+        // The week answers the opening summary; ledgers and fingerprints sit deeper.
         item(key = "stats-overture") {
             StatsOverture(stats, goalMinutes, onGoalChanged, settingsRepository)
             Spacer(Modifier.height(FolioTokens.spaceBeat))
         }
-        item(key = "stats-ledger") {
-            StatsReveal(listState, "stats-ledger") { StatsOpenSection { HeadlineRow(stats) } }
-            Spacer(Modifier.height(FolioTokens.spaceMovement))
-        }
         item(key = "stats-week") {
             StatsReveal(listState, "stats-week") { StatsOpenSection { WeekChart(stats.week) } }
-            Spacer(Modifier.height(FolioTokens.spaceBeat))
+            Spacer(Modifier.height(FolioTokens.spaceMovement))
+        }
+        item(key = "stats-ledger") {
+            StatsReveal(listState, "stats-ledger") { StatsOpenSection {
+                FolioRule()
+                Spacer(Modifier.height(FolioTokens.space3))
+                HeadlineRow(stats)
+            } }
+            Spacer(Modifier.height(FolioTokens.spaceMovement))
         }
         item(key = "stats-year") {
             StatsReveal(listState, "stats-year") {
@@ -316,7 +320,7 @@ internal fun StatisticsContent(
             ReadingTimeEntry(it.id, it.title, it.author, it.coverPath, it.minutes)
         } }
         if (allocation.isNotEmpty()) item(key = "stats-allocation") {
-            StatsReveal(listState, "stats-allocation") { StatsGlassCard {
+            StatsReveal(listState, "stats-allocation") { StatsOpenSection {
                 WhereYourTimeWentCard(
                     books = allocation,
                     everythingElseMinutes = readingTimeRemainder(allocation, stats.readingTimeTotalMinutes),

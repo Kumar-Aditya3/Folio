@@ -6,8 +6,6 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -20,9 +18,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.LocalFolioTopInset
+import com.folio.reader.ui.theme.LocalMotion
 import com.folio.reader.ui.theme.rememberMotionEnabled
 import com.folio.reader.ui.theme.MotionKey
-import com.folio.reader.ui.theme.motionProfile
+import com.folio.reader.ui.theme.rememberMotionSpec
+import com.folio.reader.ui.theme.toAnimationSpec
 
 /**
  * Shared-element keys for content that morphs between list/grid and
@@ -83,34 +83,11 @@ object FolioSharedKeys {
     fun highlightToNote(highlightId: String) = "highlight_note:$highlightId"
 }
 
-/**
- * The timing every cover morph runs on.
- *
- * The API's default `BoundsTransform` is a spring, and Rule 6 bans springs in
- * navigation: a spring's settle time depends on distance travelled, so a cover
- * hopping two rows and a cover travelling the full viewport would land at
- * different moments, and the paired title text — which runs on the same spec —
- * would drift against its own cover. A `tween` on [FolioTokens.motionMorph] makes
- * every morph in the app the same shape regardless of how far it flies.
- *
- * FastOutSlowInEasing is the same curve §13.5 uses for entry progress, so a morph
- * that hands off to a chart or hero animation reads as one continuous motion.
- */
-internal val folioMorphBounds = BoundsTransform { _, _ ->
-    tween(motionProfile(MotionKey.CoverMorph).durationMs.toInt(), easing = motionProfile(MotionKey.CoverMorph).easing)
-}
-
-/**
- * The morph spec for a **tab↔tab dissolve** only. Home and Library share one shared-transition
- * scope (so their covers can each morph shelf→detail/reader), which as a side effect pairs the
- * *same* cover key across the Home↔Library tab switch. On that switch the full [folioMorphBounds]
- * (450ms, contentSize resize, text in tow) reads as floaty; this shorter spec — plus forcing
- * `animatedSize` and skipping the text morph in [sharedElementOrNoop]/[sharedTextOrNoop] when
- * [LocalTabMorphActive] is set — keeps the cover flight but strips the float. See Issue 3.
- */
-internal val folioTabMorphBounds = BoundsTransform { _, _ ->
-    val spec = motionProfile(MotionKey.TabDissolve)
-    tween(spec.durationMs.toInt(), easing = spec.easing)
+/** Covers and paired text use the same resolved tempo and device ceiling as navigation. */
+@Composable
+private fun rememberMorphBounds(key: MotionKey): BoundsTransform {
+    val spec = rememberMotionSpec(key)
+    return remember(spec) { BoundsTransform { _, _ -> spec.toAnimationSpec<Rect>() } }
 }
 
 /**
@@ -137,7 +114,7 @@ private class BelowMastheadOverlayClip(private val topPx: Float) : SharedTransit
  * Set true only while a tab↔tab dissolve is in flight (both the outgoing and incoming pages are
  * top-level bar destinations — see `FolioNavHost`). The cover-morph modifiers read it to de-float
  * the tab switch without unwrapping the shared scope: the cover still flies, but on the shorter
- * [folioTabMorphBounds] with `animatedSize`, and the paired title/author does not morph at all.
+ * resolved [MotionKey.TabDissolve] with `ContentSize`, and the paired title/author does not morph.
  * Default false, so every other morph (shelf→detail/reader push) is completely unaffected.
  */
 internal val LocalTabMorphActive = compositionLocalOf { false }
@@ -323,7 +300,7 @@ fun FolioContentMorphHost(
  * Also inert while a swap suspends the morph and under reduce-motion, where the
  * spec asks for a standard fade and no shared element at all.
  *
- * [boundsTransform] defaults to [folioMorphBounds]; pass a different spec only
+ * [boundsTransform] defaults to resolved [MotionKey.CoverMorph]; pass a different spec only
  * when a morph should *not* match the app's standard cover timing.
  *
  * [placeholderSize] picks what the *placeholder* — the box the registry draws
@@ -347,7 +324,7 @@ fun FolioContentMorphHost(
 @Composable
 fun Modifier.sharedElementOrNoop(
     key: Any,
-    boundsTransform: BoundsTransform = folioMorphBounds,
+    boundsTransform: BoundsTransform? = null,
     placeholderSize: SharedTransitionScope.PlaceholderSize =
         SharedTransitionScope.PlaceholderSize.AnimatedSize,
 ): Modifier {
@@ -362,7 +339,7 @@ fun Modifier.sharedElementOrNoop(
     // BookCompactList instead). Freezing this branch to the value captured at the node's *first*
     // composition would break the shelf→detail push: a cover cell that first composes while a
     // Home↔Library dissolve is live would capture `tabMorph = true` and then keep reusing the
-    // tab-morph spec (folioTabMorphBounds + BelowMastheadOverlayClip) for the later push *into*
+    // tab-morph spec (TabDissolve + BelowMastheadOverlayClip) for the later push *into*
     // that book — a slower, unclipped morph that push is meant to have. A cover node outlives any
     // single morph and takes part in several of different kinds, so the branch must track the morph
     // currently in flight, which is exactly what LocalTabMorphActive reports. The true→false flip
@@ -371,6 +348,7 @@ fun Modifier.sharedElementOrNoop(
     // place rather than re-creating the node. The crash came from disposing these cells while
     // scrolling mid-flight, which `userScrollEnabled = !tabMorphActive` on the shelves now prevents.
     val tabMorph = LocalTabMorphActive.current
+    val resolvedBounds = rememberMorphBounds(if (tabMorph) MotionKey.TabDissolve else MotionKey.CoverMorph)
     return with(scopes.sharedTransitionScope) {
         val state = rememberSharedContentState(key)
         if (tabMorph) {
@@ -389,7 +367,7 @@ fun Modifier.sharedElementOrNoop(
             this@sharedElementOrNoop.sharedElement(
                 state,
                 scopes.animatedVisibilityScope,
-                boundsTransform = folioTabMorphBounds,
+                boundsTransform = resolvedBounds,
                 placeholderSize = SharedTransitionScope.PlaceholderSize.ContentSize,
                 clipInOverlayDuringTransition = tabClip,
             )
@@ -397,7 +375,7 @@ fun Modifier.sharedElementOrNoop(
             this@sharedElementOrNoop.sharedElement(
                 state,
                 scopes.animatedVisibilityScope,
-                boundsTransform = boundsTransform,
+                boundsTransform = boundsTransform ?: resolvedBounds,
                 placeholderSize = placeholderSize,
             )
         }
@@ -422,7 +400,7 @@ fun Modifier.sharedElementOrNoop(
 @Composable
 fun Modifier.sharedTextOrNoop(
     key: Any,
-    boundsTransform: BoundsTransform = folioMorphBounds,
+    boundsTransform: BoundsTransform? = null,
 ): Modifier {
     val enabled = rememberMorphAttachment()
     val scopes = LocalSharedElementScopes.current
@@ -431,12 +409,13 @@ fun Modifier.sharedTextOrNoop(
     // big part of what made the Home↔Library switch feel floaty. It still cross-fades with the
     // normal tab fade. Every other morph keeps the text morph.
     if (LocalTabMorphActive.current) return this
+    val resolvedBounds = boundsTransform ?: rememberMorphBounds(MotionKey.CoverMorph)
     return with(scopes.sharedTransitionScope) {
         val state = rememberSharedContentState(key)
         this@sharedTextOrNoop.sharedBounds(
             sharedContentState = state,
             animatedVisibilityScope = scopes.animatedVisibilityScope,
-            boundsTransform = boundsTransform,
+            boundsTransform = resolvedBounds,
         )
     }
 }
@@ -451,7 +430,7 @@ fun Modifier.sharedTextOrNoop(
  */
 @Composable
 private fun rememberMorphAttachment(): Boolean {
-    val motion = rememberMotionEnabled()
+    val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     val suppressed = LocalSharedElementsSuppressed.current
     return motion && !suppressed
 }

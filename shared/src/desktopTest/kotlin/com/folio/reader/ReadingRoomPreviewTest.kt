@@ -75,12 +75,10 @@ class ReadingRoomPreviewTest {
             author = "A. Reader", coverPath = cover, thumbnailUrl = "room-cover")
         val screens: List<Pair<String, @Composable () -> Unit>> = listOf(
             "bright-book" to { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                BookHeaderSection(brightBook, null, emptyList(), emptyList(), 4, 40_000, 3, 2, 1,
-                    {}, {}, {}, {}, onCoverClick = {})
+                BookHeaderSection(brightBook, wordsRead = 40_000, onCoverClick = {})
             } },
             "book" to { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                BookHeaderSection(book, null, emptyList(), emptyList(), 4, 40_000, 3, 2, 1,
-                    {}, {}, {}, {}, onCoverClick = {})
+                BookHeaderSection(book, wordsRead = 40_000, onCoverClick = {})
             } },
             "library" to { BookGrid(books, {}, {}, {}, emptySet(), false) },
             "search" to { BookSearchResultsList("room", SearchScope.CONTENT, books.take(1),

@@ -907,13 +907,27 @@ object FolioTheme {
         // and no reduction, which is exactly the shipped motion — so a preview that re-enters
         // this door (the Appearance mock-ups) animates as the app does, not as a special case.
         motion: MotionPreferences = MotionPreferences(),
+        fieldOverrides: Map<String, String> = LocalFolioFieldOverrides.current,
+        materials: com.folio.reader.settings.MaterialPreferences = LocalMaterialPreferences.current,
+        windowVisible: Boolean = LocalFolioWindowVisible.current,
         content: @Composable () -> Unit
     ) {
         val typo = remember(fontTheme) { FolioTypography(fontTheme) }
+        val materialSettings = remember(materials) { materials.normalized() }
+        val materialScene = remember(materialSettings.enabled) { if (materialSettings.enabled) MaterialLightScene() else null }
         val resolvedMotion = rememberResolvedMotion(motion)
+        val pack = remember(palette) { ThemePack.ALL.firstOrNull {
+            it.lightAppPaletteId == palette.id || it.darkAppPaletteId == palette.id
+        } }
         CompositionLocalProvider(
             LocalMotionPreferences provides motion,
+            LocalMaterialPreferences provides materialSettings,
+            LocalMaterialLightScene provides materialScene,
             LocalMotion provides resolvedMotion,
+            LocalFolioLight provides folioLightFor(palette),
+            LocalFolioPackId provides (pack?.id ?: "classic"),
+            LocalFolioFieldOverrides provides fieldOverrides,
+            LocalFolioWindowVisible provides windowVisible,
         ) {
         MaterialTheme(
             darkTheme = isDark,

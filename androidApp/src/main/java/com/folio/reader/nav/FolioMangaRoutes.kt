@@ -64,6 +64,7 @@ fun MangaSourceBrowseRoute(
         }
         return
     }
+    LaunchedEffect(sourceId) { navModel.mangaBrowseVM.recordSourceVisit(sourceId) }
     val sbVm = navModel.sourceBrowseVmCache.getOrPut(sourceInfo.id) {
         com.folio.reader.ui.manga.SourceBrowseViewModel(
             backend = graph.mangaBackend,
@@ -147,6 +148,9 @@ fun MangaDetailRoute(
         viewModel = viewModel,
         backend = graph.mangaBackend,
         downloadsAvailable = graph.mangaBackend.supportsExtensions,
+        onOpenSource = { sourceId ->
+            navModel.navController?.navigate(FolioDestination.mangaSourceBrowse(sourceId, ""))
+        },
         onRead = { _, chapter -> onRead(chapter.id) },
         onBack = onBack,
         onRemoveFromLibrary = {

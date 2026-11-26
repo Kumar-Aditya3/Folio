@@ -110,6 +110,12 @@ internal fun FolioFieldKind.isClockless(): Boolean = when (this) {
  * Dot Orbit's original 0.9 rate stays unchanged.
  */
 internal fun FolioFieldKind.fieldSpeed(): Float? = when (this) {
+    FolioFieldKind.PrismaticLight, FolioFieldKind.GlassCaustics,
+    FolioFieldKind.InterferenceArcs, FolioFieldKind.Eclipse -> 1f
+    FolioFieldKind.WindowShadows -> .55f
+    FolioFieldKind.FlutedGlass -> .50f
+    FolioFieldKind.EmbossedPaper -> .55f
+    FolioFieldKind.Chladni -> .65f
     // The quiet end: things that read as a room's air rather than as an effect.
     FolioFieldKind.GrainGradient -> 0.3f
     FolioFieldKind.Swirl -> 0.3f

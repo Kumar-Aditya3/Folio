@@ -33,7 +33,8 @@ object ReadingSurfaceIntents {
     fun intent(context: Context, kind: String = "home", id: String = ""): Intent =
         Intent(context, MainActivity::class.java).setAction(ACTION)
             .setData(Uri.Builder().scheme("folio").authority("surface").appendPath(kind).appendPath(id).build())
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            // Widget/notification PendingIntents launch outside an activity.
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
     fun pending(context: Context, kind: String = "home", id: String = ""): PendingIntent =
         PendingIntent.getActivity(context, 0, intent(context, kind, id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

@@ -104,7 +104,7 @@ internal fun MangaHistoryContent(
                     EmptyState(
                         icon = Icons.Outlined.History,
                         headline = "No reading history",
-                        body = "Chapters you mark as read will appear here.",
+                        body = "Series you open for reading appear here with their last chapter.",
                     )
                 }
             } else {
@@ -139,7 +139,7 @@ internal fun MangaHistoryContent(
             }
 
             FolioTopBar(
-                title = "History",
+                title = "Manga history",
                 collapse = headerState.collapse,
                 modifier = Modifier.align(Alignment.TopCenter),
                 bottomRule = false,
@@ -151,7 +151,7 @@ internal fun MangaHistoryContent(
                 actions = {
                     if (entries.isNotEmpty()) {
                         IconButton(onClick = { confirmClear = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Clear history")
+                            Icon(Icons.Filled.Delete, contentDescription = "Clear manga history")
                         }
                     }
                 },
@@ -163,9 +163,9 @@ internal fun MangaHistoryContent(
             com.folio.reader.ui.components.FolioDialog(
                 expanded = true,
                 onDismissRequest = { confirmClear = false },
-                title = "Clear history",
+                title = "Clear manga history",
             ) {
-                Text("Remove all reading history? This cannot be undone.")
+                Text("Clear this manga history list? Reading progress, bookmarks and downloaded chapters will be kept. This cannot be undone.")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -198,7 +198,7 @@ private fun HistoryRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .folioPressable(interaction, scaleTo = .99f)
-                .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+                .clickable(interactionSource = interaction, indication = null, onClickLabel = "Open series details", onClick = onClick)
                 .padding(vertical = FolioTokens.space2),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -237,7 +237,7 @@ private fun HistoryRow(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = formatRelativeTime(entry.updatedAt),
+                    text = "${formatRelativeTime(entry.updatedAt)} / Open series details",
                     style = FolioTheme.typography.labelSmall,
                     color = FolioTheme.colors.onSurfaceVariant,
                 )

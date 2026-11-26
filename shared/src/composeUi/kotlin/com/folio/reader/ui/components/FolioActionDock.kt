@@ -72,6 +72,7 @@ fun FolioActionDock(title: String, subtitle: String, onClick: () -> Unit,
     val spec = rememberMotionSpec(MotionKey.ShelfFadeSwap)
     val duration = if (motion && spec.intensity > 0f) spec.durationMs.toInt() else 0
     val sheen = com.folio.reader.ui.theme.folioSheenGain()
+    val firm = com.folio.reader.ui.theme.LocalMaterialPreferences.current.enabled
     val feedback = rememberMotionSpec(MotionKey.ProgressBars)
     val sweep = remember { Animatable(1f) }
     LaunchedEffect(title, subtitle, motion, feedback) {
@@ -85,9 +86,9 @@ fun FolioActionDock(title: String, subtitle: String, onClick: () -> Unit,
         if (event is PressInteraction.Press) point = event.pressPosition
     } }
     val response = animateFloatAsState(if (pressed && motion) 1f else 0f,
-        animationSpec = rememberMotionAnimation(MotionKey.PressFocal), label = "actionDockPress")
+        animationSpec = if (firm) tween(com.folio.reader.ui.theme.materialDuration(if (pressed) 100 else 220)) else rememberMotionAnimation(MotionKey.PressFocal), label = "actionDockPress")
     Column(modifier.fillMaxWidth().heightIn(min = if (progress == null) 64.dp else 96.dp)
-        .graphicsLayer { scaleX = 1f - response.value * .018f; scaleY = scaleX; alpha = if (enabled) 1f else .5f }
+        .graphicsLayer { scaleX = 1f - response.value * (if (firm) .004f else .018f); scaleY = scaleX; alpha = if (enabled) 1f else .5f }
         .folioReadingDockGlass(shape, signal).clip(shape).folioSignalEdge().drawWithCache {
             onDrawWithContent {
                 drawContent()
@@ -117,7 +118,7 @@ fun FolioActionDock(title: String, subtitle: String, onClick: () -> Unit,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Box(Modifier.size(40.dp).background(signal, RoundedCornerShape(13.dp)),
+            Box(Modifier.size(40.dp).background(signal, FolioMaterialShapes.insetCorner(24.dp, 14.dp)),
                 contentAlignment = Alignment.Center) {
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = elements.onAction,
                     modifier = Modifier.size(22.dp).graphicsLayer { translationX = response.value * 3.dp.toPx() })

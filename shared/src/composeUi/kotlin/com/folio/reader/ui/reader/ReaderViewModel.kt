@@ -88,6 +88,7 @@ class ReaderViewModel(
     private val _searchResults =
         MutableStateFlow<List<com.folio.reader.database.SearchResult>>(emptyList())
     private val _searching = MutableStateFlow(false)
+    private val _searchFailure = MutableStateFlow<String?>(null)
     /** Guards against a superseded query's hits landing after a newer query's. */
     private var searchRequest = 0
     private var searchJob: kotlinx.coroutines.Job? = null
@@ -221,6 +222,7 @@ class ReaderViewModel(
     val searchQuery: Flow<String> = _searchQuery
     val searchResults: Flow<List<com.folio.reader.database.SearchResult>> = _searchResults
     val isSearching: Flow<Boolean> = _searching
+    val searchFailure: Flow<String?> = _searchFailure
     /**
      * Declared [StateFlow], not the erased `Flow`, so callers read the current
      * value synchronously and cannot be handed an `initial` that disagrees with
@@ -647,23 +649,35 @@ class ReaderViewModel(
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
         searchJob?.cancel()
+        val request = ++searchRequest
+        _searchResults.value = emptyList()
+        _searchFailure.value = null
         val repo = searchRepository
         val bookId = currentBookId
         if (query.isBlank() || repo == null || bookId == null) {
-            searchRequest++
-            _searchResults.value = emptyList()
             _searching.value = false
+            if (query.isNotBlank()) _searchFailure.value = "Find is unavailable for this book."
             return
         }
-        val request = ++searchRequest
         _searching.value = true
         searchJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(SEARCH_DEBOUNCE_MS)
-            val hits = runCatching { repo.searchInBook(bookId, query).first() }
-                .getOrDefault(emptyList())
-            if (request != searchRequest) return@launch
-            _searchResults.value = hits.nearestFirstTo(_currentChapterIndex.value)
-            _searching.value = false
+            try {
+                kotlinx.coroutines.delay(SEARCH_DEBOUNCE_MS)
+                val found = withContext(Dispatchers.Default) { repo.findInBook(bookId, query) }
+                if (request != searchRequest) return@launch
+                _searchResults.value = found.matches.nearestFirstTo(_currentChapterIndex.value)
+                if (found.indexedChapters == 0) _searchFailure.value = "This book has no searchable text index yet."
+                else if (found.indexedChapters < _chapters.value.size)
+                    _searchFailure.value = "Only ${found.indexedChapters} of ${_chapters.value.size} chapters are indexed. Results may be incomplete."
+                if (found.truncated) _searchFailure.value = listOfNotNull(_searchFailure.value,
+                    "Showing the first ${com.folio.reader.database.BOOK_FIND_LIMIT} matches in the book. More exist; narrow the query.").joinToString(" ")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (request == searchRequest) _searchFailure.value = "Find could not finish. Edit the query to try again."
+            } finally {
+                if (request == searchRequest) _searching.value = false
+            }
         }
     }
 

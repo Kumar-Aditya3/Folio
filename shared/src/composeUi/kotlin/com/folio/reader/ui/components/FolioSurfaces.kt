@@ -6,6 +6,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -95,6 +101,9 @@ import kotlin.math.min
 import com.folio.reader.ui.theme.MotionKey
 import com.folio.reader.ui.theme.rememberMotionAnimation
 import com.folio.reader.ui.theme.rememberMotionSpec
+import com.folio.reader.ui.theme.LocalMaterialPreferences
+import com.folio.reader.ui.theme.studioGlassFinish
+import com.folio.reader.ui.theme.studioGlassShadow
 
 /**
  * Folio's material system.
@@ -918,6 +927,8 @@ fun Modifier.folioVeil(
     castShadow: Boolean = true,
     /** Small reader strips need shallow light catches rather than a pane's raised bevel. */
     reliefGain: Float = 1f,
+    /** Optical envelope for a shaped control; the outer clip still owns its silhouette. */
+    opticalShape: RoundedCornerShape? = shape as? RoundedCornerShape,
 ): Modifier {
     // Content panels diffuse the backdrop; optical glass belongs to floating controls.
     if (tier == FolioGlassTier.InFlow) {
@@ -1046,7 +1057,7 @@ fun Modifier.folioVeil(
     // §20.1 (see folioRaised's note): the frost and the body thin with the
     // surface's own knob.
     val weightScale = com.folio.reader.ui.theme.glassWeightScale(fillAlpha != null)
-    val optical = blurred && fill.alpha < .999f && tier == FolioGlassTier.Overlay && shape is RoundedCornerShape
+    val optical = blurred && fill.alpha < .999f && tier == FolioGlassTier.Overlay && opticalShape != null
     val blurLayer = if (blurred && fill.alpha < .999f) {
         Modifier
             .clip(shape)
@@ -1104,7 +1115,7 @@ fun Modifier.folioVeil(
                 // device's [GlassCapabilities.budget] is spent on top of it. See
                 // [FolioGlassCost] for why this is a cost lever and not a look one.
                 inputScale = FolioGlassCost.resolve(glass.inputScale, caps),
-                shape = shape,
+                shape = opticalShape ?: shape,
                 optical = optical,
                 planeTint = fill,
                 lightGain = sheenGain,
@@ -1392,6 +1403,7 @@ fun Modifier.folioVeil(
                 )
             },
         )
+        .then(if (!embedded && castShadow) Modifier.studioGlassShadow(shape) else Modifier)
         .then(blurLayer)
         // §18 — the plane, feathered. This used to be `.background(verticalGradient, shape)`:
         // a fill whose alpha decayed 6% down its height and then stopped dead at the
@@ -1407,6 +1419,7 @@ fun Modifier.folioVeil(
         .then(bevelLayer)
         .then(filmLayer)
         .then(grainLayer)
+        .then(if (!optical) Modifier.studioGlassFinish(shape, fill) else Modifier)
         // §18 — the rim, as a short inward ramp instead of a 1dp outline. A full-perimeter
         // stroke at the atmosphere's hairline (0.42 on paper, 0.30 on a dark face) sitting
         // exactly on the alpha discontinuity is the strongest single "this is a box" cue in
@@ -1771,11 +1784,13 @@ fun Modifier.folioPressable(
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val motion = com.folio.reader.ui.theme.rememberMotionEnabled()
+    val firm = LocalMaterialPreferences.current.enabled
     val scale by animateFloatAsState(
-        targetValue = if (pressed && motion) scaleTo else 1f,
+        targetValue = if (pressed && motion) { if (firm) maxOf(scaleTo, .994f) else scaleTo } else 1f,
         // The press scale's row in the motion table — one spring shared with the slider halo,
         // where two sites used to disagree (NoBouncy/900 here, 0.78/900 in PressFocal).
-        animationSpec = rememberMotionAnimation<Float>(MotionKey.PressScale),
+        animationSpec = if (firm) androidx.compose.animation.core.tween(com.folio.reader.ui.theme.materialDuration(if (pressed) 100 else 220))
+            else rememberMotionAnimation<Float>(MotionKey.PressScale),
         label = "pressScale",
     )
     return this.graphicsLayer {
@@ -1814,10 +1829,12 @@ fun Modifier.folioGlassPress(
     val pressed by interactionSource.collectIsPressedAsState()
     val motion = com.folio.reader.ui.theme.rememberMotionEnabled()
     val caps = LocalGlassCapabilities.current
+    val firm = LocalMaterialPreferences.current.enabled
     // A slight overshoot on release — liquid, not sloppy (damping ≈ 0.75).
     val press by animateFloatAsState(
         targetValue = if (pressed) 1f else 0f,
-        animationSpec = rememberMotionAnimation<Float>(MotionKey.PressFocal),
+        animationSpec = if (firm) androidx.compose.animation.core.tween(com.folio.reader.ui.theme.materialDuration(if (pressed) 100 else 220))
+            else rememberMotionAnimation<Float>(MotionKey.PressFocal),
         label = "glassPress",
     )
     val atmos = FolioTheme.atmosphere
@@ -1929,68 +1946,75 @@ fun rememberFolioSheetMorphShape(resting: RoundedCornerShape): Shape {
     )
 }
 
-/**
- * §16 elastic drag-to-dismiss for end-edge glass sheets: dragging toward the
- * screen edge follows the finger 1:1 up to the commit threshold, past it with
- * growing rubber-band resistance; release either commits the dismissal (a tick
- * lands, the sheet slides out, [onDismiss] fires) or springs home with a slight
- * overshoot — liquid, not sloppy (damping ≈ 0.75). Horizontal only, so the
- * sheets' vertical scrollers are untouched. Honours reduce-motion: settles snap.
- */
+enum class FolioSheetDismissEdge { Bottom, End }
+
+/** Dismiss only from the handle when supplied, leaving sliders and text scrollers alone. */
 @Composable
-fun Modifier.folioSheetDragToDismiss(onDismiss: () -> Unit): Modifier {
-    val motion = com.folio.reader.ui.theme.rememberMotionEnabled()
+fun Modifier.folioSheetDragToDismiss(
+    onDismiss: () -> Unit,
+    edge: FolioSheetDismissEdge = FolioSheetDismissEdge.End,
+    handleHeight: Dp? = null,
+    handleWidth: Dp? = null,
+): Modifier {
+    val motion = com.folio.reader.ui.theme.rememberMotionEnabled() &&
+        !com.folio.reader.ui.theme.LocalMotion.current.reduced
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val vertical = edge == FolioSheetDismissEdge.Bottom
+    val direction = if (!vertical && rtl) -1f else 1f
     val tick = rememberGlassTick()
     val scope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    // The slide-out spec, hoisted: the drag callbacks below are not composable scopes.
     val dismissSpec = rememberMotionAnimation<Float>(MotionKey.SheetDismiss)
-    val offset = remember { mutableFloatStateOf(0f) }
+    val offset = remember(edge, rtl) { mutableFloatStateOf(0f) }
+    var settling by remember { androidx.compose.runtime.mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    androidx.compose.runtime.DisposableEffect(edge, rtl) {
+        onDispose { settling?.cancel() }
+    }
     return this
-        .graphicsLayer { translationX = offset.floatValue }
-        .pointerInput(currentOnDismiss) {
-            val maxPx = size.width.toFloat().coerceAtLeast(1f)
-            val threshold = maxPx * 0.38f
-            detectHorizontalDragGestures(
-                onDragEnd = {
-                    if (offset.floatValue >= threshold) {
-                        tick()
-                        scope.launch {
-                            androidx.compose.animation.core.animate(
-                                initialValue = offset.floatValue,
-                                targetValue = maxPx,
-                                animationSpec = if (motion) {
-                                    dismissSpec
-                                } else {
-                                    androidx.compose.animation.core.snap()
-                                },
-                            ) { v, _ -> offset.floatValue = v }
-                            currentOnDismiss()
-                            offset.floatValue = 0f
-                        }
-                    } else {
-                        scope.launch {
-                            androidx.compose.animation.core.animate(
-                                initialValue = offset.floatValue,
-                                targetValue = 0f,
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = 0.75f,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-                                ),
-                            ) { v, _ -> offset.floatValue = v }
-                        }
+        .graphicsLayer {
+            if (vertical) translationY = offset.floatValue else translationX = offset.floatValue * direction
+        }
+        .pointerInput(edge, handleHeight, handleWidth, rtl, motion, dismissSpec) {
+            try {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (handleHeight != null && down.position.y > handleHeight.toPx()) return@awaitEachGesture
+                    if (handleWidth != null && kotlin.math.abs(down.position.x - size.width / 2f) > handleWidth.toPx() / 2f)
+                        return@awaitEachGesture
+                    val maxPx = (if (vertical) size.height else size.width).toFloat().coerceAtLeast(1f)
+                    val threshold = maxPx * .38f
+                    var travelled = offset.floatValue
+                    fun move(amount: Float) {
+                        travelled = (travelled + amount * direction).coerceAtLeast(0f)
+                        offset.floatValue = if (travelled <= threshold) travelled else threshold +
+                            (maxPx - threshold) * (1f - 1f / (1f + (travelled - threshold) / (maxPx - threshold)))
                     }
-                },
-            ) { _, dragAmount ->
-                val target = offset.floatValue + dragAmount
-                offset.floatValue = when {
-                    target <= threshold -> target.coerceAtLeast(0f)
-                    // Rubber band: past the threshold each extra dp of drag buys
-                    // less travel, asymptotically capped at the sheet's width.
-                    else -> threshold +
-                        (maxPx - threshold) *
-                        (1f - 1f / (1f + (target - threshold) / (maxPx - threshold)))
+                    val start = if (vertical) awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+                        settling?.cancel(); change.consume(); move(over)
+                    } else awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                        settling?.cancel(); change.consume(); move(over)
+                    }
+                    if (start == null) return@awaitEachGesture
+                    val released = if (vertical) verticalDrag(start.id) { change ->
+                        move(change.position.y - change.previousPosition.y); change.consume()
+                    } else horizontalDrag(start.id) { change ->
+                        move(change.position.x - change.previousPosition.x); change.consume()
+                    }
+                    val dismiss = released && travelled >= threshold
+                    settling = scope.launch {
+                        if (dismiss) tick()
+                        androidx.compose.animation.core.animate(
+                            initialValue = offset.floatValue,
+                            targetValue = if (dismiss) maxPx else 0f,
+                            animationSpec = if (motion) dismissSpec else androidx.compose.animation.core.snap(),
+                        ) { value, _ -> offset.floatValue = value }
+                        if (dismiss) currentOnDismiss()
+                        offset.floatValue = 0f
+                    }
                 }
+            } finally {
+                settling?.cancel()
+                offset.floatValue = 0f
             }
         }
 }

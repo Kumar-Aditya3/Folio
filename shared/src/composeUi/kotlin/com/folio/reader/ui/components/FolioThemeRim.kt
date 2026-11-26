@@ -346,7 +346,8 @@ fun Modifier.folioThemeRim(
     // never disappears — only its light does.
     val sheenGain = folioSheenGain()
     val phases: State<List<Float>>? =
-        if (animate) rememberSlowPhases(listOf(RIM_PERIOD_MS), RIM_TICK_MS) else null
+        if (animate && !com.folio.reader.ui.theme.LocalMaterialPreferences.current.enabled)
+            rememberSlowPhases(listOf(RIM_PERIOD_MS), RIM_TICK_MS) else null
     return drawWithCache {
         val path = shapePath(shape)
         val center = Offset(size.width / 2f, size.height / 2f)

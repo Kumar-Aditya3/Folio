@@ -28,6 +28,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Settings
 import com.folio.reader.database.Database
 import com.folio.reader.database.JdbcBookRepository
 import com.folio.reader.database.JdbcBookmarkRepository
@@ -711,12 +716,12 @@ fun main(args: Array<String>) {
             )
         }
         val mangaLibBrowseVM = remember {
-            com.folio.reader.ui.manga.BrowseViewModel(deps.mangaBackend, deps.mangaRepository)
+            com.folio.reader.ui.manga.BrowseViewModel(deps.mangaBackend, deps.mangaRepository, deps.settingsRepository)
         }
         // Hoisted so returning from a source/detail screen restores search state
         // (query, results, scroll) instead of recreating the VM on pop-back.
         val mangaBrowseVM = remember {
-            com.folio.reader.ui.manga.BrowseViewModel(deps.mangaBackend, deps.mangaRepository)
+            com.folio.reader.ui.manga.BrowseViewModel(deps.mangaBackend, deps.mangaRepository, deps.settingsRepository)
         }
         val sourceBrowseVmCache = remember {
             mutableMapOf<Long, com.folio.reader.ui.manga.SourceBrowseViewModel>()
@@ -1199,6 +1204,9 @@ fun main(args: Array<String>) {
                 // provides no field overrides (its ground plane is the static ramp), but every
                 // foreground animation is shared code and must resolve identically.
                 motion = globalSettings.motion,
+                fieldOverrides = globalSettings.fieldOverrides,
+                materials = globalSettings.materials,
+                windowVisible = !windowState.isMinimized,
             ) {
 com.folio.reader.experience.ReadingEnvironmentProvider(deps.settingsRepository, deps.bookRepository, deps.highlightRepository, deps.noteRepository, deps.sessionRepository,
     mangaStats = remember(deps.database) { com.folio.reader.database.JdbcMangaStatisticsRepository(deps.database) }) {
@@ -1221,7 +1229,26 @@ com.folio.reader.experience.ReadingEnvironmentProvider(deps.settingsRepository, 
                     modifier = Modifier.fillMaxSize(),
                     color = FolioTheme.colors.background
                 ) {
-                    Box(Modifier.fillMaxSize().folioRoomSource().folioField())
+                    Box(Modifier.fillMaxSize().folioRoomSource()) {
+                        com.folio.reader.ui.theme.FolioThemeBackground(Modifier.fillMaxSize())
+                    }
+                    val primaryScreens = listOf(Screen.Library, Screen.Search, Screen.Stats, Screen.Settings)
+                    val primaryItems = remember { listOf(
+                        com.folio.reader.ui.components.FolioNavigationItem("library", Icons.AutoMirrored.Filled.MenuBook, "Library"),
+                        com.folio.reader.ui.components.FolioNavigationItem("search", Icons.Filled.Search, "Search"),
+                        com.folio.reader.ui.components.FolioNavigationItem("stats", Icons.Filled.BarChart, "Statistics"),
+                        com.folio.reader.ui.components.FolioNavigationItem("settings", Icons.Filled.Settings, "Settings"),
+                    ) }
+                    com.folio.reader.ui.components.FolioWideNavigation(primaryItems,
+                        primaryScreens.indexOf(navStack.last()).let { if (it < 0) 0 else it },
+                        onSelect = { index ->
+                            val target = primaryScreens[index]
+                            if (navStack.last() == target && target == Screen.Library) com.folio.reader.ui.components.FolioTabReselect.select("library")
+                            else if (navStack.last() != target) {
+                                navStack.clear(); navStack.add(Screen.Library)
+                                if (target != Screen.Library) navStack.add(target)
+                            }
+                        }, visible = navStack.last() !is Screen.Reader && navStack.last() !is Screen.DocumentReader && navStack.last() !is Screen.MangaReader) {
                     // No remount key: every list re-queries on its repository's
                     // data revision, so imports and deletes update screens in place.
                     androidx.compose.animation.AnimatedContent(
@@ -1267,7 +1294,9 @@ com.folio.reader.experience.ReadingEnvironmentProvider(deps.settingsRepository, 
                                                             Screen.Reader(
                                                                 book,
                                                                 target,
-                                                                frac
+                                                                frac,
+                                                                targetHighlightId = hit.highlightId,
+                                                                targetLocator = hit.locator,
                                                             )
                                                         )
                                                     }
@@ -1607,7 +1636,9 @@ com.folio.reader.experience.ReadingEnvironmentProvider(deps.settingsRepository, 
                                                         Screen.Reader(
                                                             book,
                                                             target,
-                                                            frac
+                                                            frac,
+                                                            targetHighlightId = hit.highlightId,
+                                                            targetLocator = hit.locator,
                                                         )
                                                     )
                                                 }
@@ -1638,6 +1669,11 @@ com.folio.reader.experience.ReadingEnvironmentProvider(deps.settingsRepository, 
                                             }.also { vm -> LaunchedEffect(b.id) { vm.loadBook(b.id) } },
                                             onBackPress = { popScreen() },
                                             onStartReading = { pushScreen(Screen.Reader(b)) },
+                                            onOpenPassage = { target ->
+                                                pushScreen(Screen.Reader(b, target.spineIndex,
+                                                    targetHighlightId = target.highlightId,
+                                                    targetLocator = target.locator))
+                                            },
                                             onDeleteClick = {
                                                 appScope.launch(Dispatchers.IO) {
                                                     try {
@@ -1790,6 +1826,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(deps.settingsRepository, 
                                             androidx.compose.material3.CircularProgressIndicator()
                                         }
                                     } else {
+                                        LaunchedEffect(sourceInfo.id) { mangaBrowseVM.recordSourceVisit(sourceInfo.id) }
                                         val sbVm = sourceBrowseVmCache.getOrPut(sourceInfo.id) {
                                             com.folio.reader.ui.manga.SourceBrowseViewModel(
                                                 backend = deps.mangaBackend,
@@ -1861,6 +1898,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(deps.settingsRepository, 
                                     }.also { vm -> LaunchedEffect(current.mangaId) { vm.open(current.mangaId) } },
                                     backend = deps.mangaBackend,
                                     downloadsAvailable = false,
+                                    onOpenSource = { sourceId -> pushScreen(Screen.MangaSourceBrowse(sourceId, "")) },
                                     onRead = { manga, chapter ->
                                         pushScreen(Screen.MangaReader(manga.id, chapter.id))
                                     },
@@ -1879,6 +1917,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(deps.settingsRepository, 
                             }
                         }
 
+                    }
                     Box(
                         modifier = Modifier.fillMaxSize().padding(FolioTokens.space3),
                         contentAlignment = Alignment.BottomCenter
@@ -2035,6 +2074,7 @@ private fun ReaderRoute(
     val searchQuery by viewModel.searchQuery.collectAsState(initial = "")
     val searchResults by viewModel.searchResults.collectAsState(initial = emptyList())
     val searching by viewModel.isSearching.collectAsState(initial = false)
+    val searchFailure by viewModel.searchFailure.collectAsState(initial = null)
     val linkResult by viewModel.linkClickResult.collectAsState(initial = null)
     val loadError by viewModel.loadError.collectAsState(initial = null)
     val reflectionInvitation by viewModel.reflectionInvitation.collectAsState()
@@ -2117,6 +2157,7 @@ private fun ReaderRoute(
         searchQuery = searchQuery,
         searchResults = searchResults,
         searching = searching,
+        searchFailure = searchFailure,
         onSearchQueryChange = viewModel::updateSearchQuery,
         onCloseSearch = viewModel::closeSearch,
         onChapterChange = { viewModel.goToChapter(it) },

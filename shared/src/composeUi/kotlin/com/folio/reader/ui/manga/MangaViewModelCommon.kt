@@ -101,7 +101,8 @@ internal object MangaSearchRanker {
 
     /** Stable descending sort: stronger matches first, source order breaks ties. */
     fun rank(items: List<MangaBrowseItem>, query: String): List<MangaBrowseItem> {
-        if (query.isBlank()) return items
-        return items.sortedByDescending { score(query, it.title) }
+        val unique = items.distinctBy { it.url }
+        if (query.isBlank()) return unique
+        return unique.sortedByDescending { score(query, it.title) }
     }
 }

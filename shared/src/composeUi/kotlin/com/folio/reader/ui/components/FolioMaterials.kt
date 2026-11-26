@@ -37,8 +37,10 @@ import com.folio.reader.ui.theme.elements
 object FolioMaterialShapes {
     val paper = FolioSoftShape(topStart = 16.dp, topEnd = 22.dp, bottomEnd = 22.dp, bottomStart = 16.dp)
     val reference = FolioSoftShape(22.dp)
-    val dock = RoundedCornerShape(topStart = 24.dp, topEnd = 14.dp, bottomEnd = 24.dp, bottomStart = 24.dp)
-    val shelfHero = FolioSoftShape(topStart = 24.dp, topEnd = 14.dp, bottomEnd = 24.dp, bottomStart = 24.dp)
+    val dock = RoundedCornerShape(24.dp)
+    val shelfHero = FolioSoftShape(24.dp)
+    fun insetCorner(outer: androidx.compose.ui.unit.Dp, inset: androidx.compose.ui.unit.Dp) =
+        RoundedCornerShape(com.folio.reader.ui.theme.materialInsetCorner(outer.value, inset.value).dp)
 }
 
 /** A softly lit reading jacket. Stronger than a reference panel, with no animated rim. */
@@ -47,15 +49,16 @@ fun Modifier.folioShelfHero(accent: Color): Modifier {
     val colors = FolioTheme.colors
     val shape = FolioMaterialShapes.shelfHero
     val feature = FolioTheme.elements.feature
+    val lamp = com.folio.reader.ui.theme.LocalFolioLight.current ?: com.folio.reader.ui.theme.FolioLight.Default
+    val counter = colors.secondary
     return clip(shape).folioDataGlass(shape, fillColor = feature).drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
-        val lightOrigin = Offset(if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl)
-            size.width else 0f, size.height * .3f)
+        val lightOrigin = Offset(size.width * lamp.sourceX, size.height * lamp.sourceY)
         val light = Brush.radialGradient(listOf(accent.copy(alpha = .08f), Color.Transparent),
             center = lightOrigin, radius = size.width * .85f)
         val edge = Brush.linearGradient(listOf(colors.onSurface.copy(alpha = .15f),
-            accent.copy(alpha = .20f), colors.onSurface.copy(alpha = .055f)),
-            Offset.Zero, Offset(size.width, size.height))
+            counter.copy(alpha = .12f), colors.onSurface.copy(alpha = .055f)),
+            lightOrigin, Offset(size.width * (1f - lamp.sourceX), size.height * (1f - lamp.sourceY)))
         onDrawBehind {
             drawOutline(outline, light)
             drawOutline(outline, edge, style = Stroke(.8.dp.toPx()))

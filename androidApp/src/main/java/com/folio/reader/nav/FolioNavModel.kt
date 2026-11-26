@@ -16,7 +16,7 @@ interface FolioNavModel {
     @Composable
     fun libraryContent(
         onOpenReader: (String) -> Unit,
-        onOpenReaderAt: (String, Int?, Float?) -> Unit,
+        onOpenReaderAt: (com.folio.reader.ui.search.BookHit) -> Unit,
         onOpenDocument: (String) -> Unit,
         onOpenBookDetail: (String) -> Unit,
         onOpenSearch: () -> Unit,
@@ -80,13 +80,14 @@ interface FolioNavModel {
         bookId: String,
         onBack: () -> Unit,
         onStartReading: () -> Unit,
-        onOpenTags: () -> Unit
+        onOpenTags: () -> Unit,
+        onOpenPassage: (com.folio.reader.model.ReaderPassageTarget) -> Unit,
     )
 
     @Composable
     fun searchContent(
         onBack: () -> Unit,
-        onOpenReader: (String, Int?, Float?) -> Unit,
+        onOpenReader: (com.folio.reader.ui.search.BookHit) -> Unit,
         /** When set, the visit opens on this book's content instead of the whole library. */
         contentBookId: String? = null,
     )

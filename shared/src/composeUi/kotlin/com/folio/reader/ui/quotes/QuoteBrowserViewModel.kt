@@ -35,8 +35,15 @@ data class QuoteDisplayItem(
     val tags: List<Tag>
 ) {
     val readerTarget: com.folio.reader.model.ReaderPassageTarget
-        get() = com.folio.reader.model.ReaderPassageTarget(book.id, highlight?.spineIndex ?: chapter?.spineIndex,
-            highlight?.startLocator ?: note?.locator, highlight?.id)
+        get() = com.folio.reader.model.ReaderPassageTarget(book.id, highlight?.spineIndex ?: note?.spineIndex ?: chapter?.spineIndex,
+            highlight?.startLocator?.takeIf { it.isNotBlank() } ?: note?.locator, highlight?.id)
+
+    val openLabel: String
+        get() = when {
+            !readerTarget.locator.isNullOrBlank() -> "Open saved passage"
+            readerTarget.spineIndex != null -> "Open chapter"
+            else -> "Open reader"
+        }
 }
 
 /**
@@ -103,13 +110,16 @@ class QuoteBrowserViewModel(
 
     /** True when this build can do the lookup at all. */
     val canFindRelated: Boolean get() = findRelated != null
+
     enum class ViewMode { GRID, LIST }
 
     data class FilterState(
         val bookId: String? = null,
         val tagIds: Set<String> = emptySet(),
         val searchQuery: String = ""
-    )
+    ) {
+        val includesMangaNotes: Boolean get() = bookId == null && tagIds.isEmpty()
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val rawQuotes: kotlinx.coroutines.flow.StateFlow<List<Quote>?> = flowOf(Unit)
@@ -200,9 +210,9 @@ class QuoteBrowserViewModel(
 
     /** Manga reader notes rendered as cards; empty when deps are absent or a book/tag filter hides them. */
     fun mangaItems(filter: FilterState): Flow<List<MangaQuoteItem>> {
+        if (!filter.includesMangaNotes) return flowOf(emptyList())
         val observe = observeAllMangaNotes ?: return flowOf(emptyList())
         return observe().map { notes ->
-            if (filter.bookId != null || filter.tagIds.isNotEmpty()) return@map emptyList()
             withContext(Dispatchers.IO) {
                 notes.mapNotNull { note ->
                     val manga = getManga(note.mangaId) ?: return@mapNotNull null

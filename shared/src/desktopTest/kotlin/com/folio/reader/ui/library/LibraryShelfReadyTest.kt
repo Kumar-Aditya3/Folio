@@ -55,13 +55,14 @@ class LibraryShelfReadyTest {
         firstReadDelayMs: Long = 0L,
         /** Pass a map you keep a reference to when the test must see what was persisted. */
         settings: MutableMap<String, String> = mutableMapOf(),
+        coverReadDelayMs: Long = 0L,
     ): LibraryViewModel {
         if (remembered != null) settings["library.books.collection"] = remembered
         return LibraryViewModel(
             bookRepository = FakeBookRepo(books),
             collectionRepository = FakeCollectionRepo(collections, membership, default, firstReadDelayMs),
             seriesRepository = FakeSeriesRepo(),
-            settingsRepository = FakeSettingsRepo(settings),
+            settingsRepository = FakeSettingsRepo(settings, coverReadDelayMs),
         )
     }
 
@@ -233,6 +234,31 @@ class LibraryShelfReadyTest {
         )
     }
 
+    @Test fun coverSizeRestoresAndPersistsIndependentlyOfCollectionAndSort() = runBlocking {
+        val settings = java.util.concurrent.ConcurrentHashMap<String, String>()
+        settings[COVER_SIZE_KEY] = "144.0"
+        settings["library.books.collection"] = "reading"
+        val vm = viewModel(emptyList(), emptyList(), emptyMap(), settings = settings)
+        awaitCondition("cover size restores") { vm.coverSize.value == 144f }
+        vm.setCoverSize(176f)
+        vm.saveCoverSize()
+        awaitCondition("finished slider gesture persists") { settings[COVER_SIZE_KEY] == "176.0" }
+        assertEquals("reading", settings["library.books.collection"])
+        val restarted = viewModel(emptyList(), emptyList(), emptyMap(), settings = settings)
+        awaitCondition("cover size survives restart") { restarted.coverSize.value == 176f }
+    }
+
+    @Test fun lateCoverPreferenceReadCannotUndoTheCurrentSliderGesture() = runBlocking {
+        val settings = java.util.concurrent.ConcurrentHashMap<String, String>()
+        settings[COVER_SIZE_KEY] = "176.0"
+        val vm = viewModel(emptyList(), emptyList(), emptyMap(), settings = settings, coverReadDelayMs = 100L)
+        vm.setCoverSize(92f)
+        delay(200)
+        assertEquals(92f, vm.coverSize.value)
+        vm.saveCoverSize()
+        awaitCondition("new value replaces old preference") { settings[COVER_SIZE_KEY] == "92.0" }
+    }
+
     private suspend fun awaitCondition(message: String, timeoutMs: Long = 8000, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!condition()) {
@@ -319,6 +345,7 @@ class LibraryShelfReadyTest {
 
     private class FakeSettingsRepo(
         private val values: MutableMap<String, String> = mutableMapOf(),
+        private val coverReadDelayMs: Long = 0L,
     ) : SettingsRepository {
         override suspend fun getGlobalSettings(): ReaderSettings = ReaderSettings()
         override suspend fun saveGlobalSettings(settings: ReaderSettings, emitSyncEvent: Boolean) {}
@@ -326,6 +353,9 @@ class LibraryShelfReadyTest {
         override suspend fun saveBookSettings(bookId: String, settings: BookReaderSettings) {}
         override suspend fun deleteBookSettings(bookId: String) {}
         override suspend fun setRaw(key: String, value: String) { values[key] = value }
-        override suspend fun getRaw(key: String): String? = values[key]
+        override suspend fun getRaw(key: String): String? {
+            if (key == COVER_SIZE_KEY) delay(coverReadDelayMs)
+            return values[key]
+        }
     }
 }

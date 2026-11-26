@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalSharedTransitionApi::class)
+@file:OptIn(ExperimentalSharedTransitionApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.folio.reader.ui.manga
 
@@ -58,6 +58,7 @@ import com.folio.reader.ui.components.FolioDialog
 import com.folio.reader.ui.components.PageBlock
 import com.folio.reader.ui.reader.pageBlockChromeHeight
 import com.folio.reader.ui.reader.ReaderChromeGroup
+import com.folio.reader.ui.reader.readerWorkspaceFill
 import com.folio.reader.ui.components.folioGlassEffect
 import com.folio.reader.ui.components.folioSettingsChoice
 import com.folio.reader.ui.settings.readableLabel
@@ -86,7 +87,7 @@ internal fun ReaderSettingsDialog(
     // separate window and therefore an opaque slab over the art. See FolioDialog.
     FolioDialog(
         expanded = true,
-        fillAlpha = FolioTheme.readerPanelVeilAlpha,
+        fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
         readerMaterial = true,
         onDismissRequest = onDismiss,
         title = "Reader settings",
@@ -193,7 +194,7 @@ internal fun ReaderControls(
     // frame clock, so on a heavy first frame a dropped frame can pin the bar at its start value.
     // Reduce-motion skips the transition entirely rather than running it at zero duration, so the
     // bars render their final static form (Rule 19).
-    val chromeMotion = com.folio.reader.ui.theme.rememberMotionEnabled()
+    val chromeMotion = com.folio.reader.ui.theme.rememberMotionEnabled() && !com.folio.reader.ui.theme.LocalMotion.current.reduced
     val chromeSpec = rememberMotionAnimation<Float>(MotionKey.ReaderChromeToggle)
     // The slide animates an offset, so it needs its own spec: a `FiniteAnimationSpec<Float>` will
     // not unify with `FiniteAnimationSpec<IntOffset>`.
@@ -303,7 +304,7 @@ internal fun PageActionsDialog(
 ) {
     FolioDialog(
         expanded = true,
-        fillAlpha = FolioTheme.readerPanelVeilAlpha,
+        fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
         readerMaterial = true,
         onDismissRequest = onDismiss,
         title = "Page ${pageIndex + 1}",
@@ -358,30 +359,37 @@ internal fun NoteDialog(
     existing: com.folio.reader.manga.MangaNote?,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
+    draft: String? = null,
+    onDraftChange: (String) -> Unit = {},
+    onDiscard: () -> Unit = onDismiss,
+    sourceLabel: String? = null,
 ) {
-    var text by remember(existing?.id, pageIndex) { mutableStateOf(existing?.content ?: "") }
+    var text by remember(existing?.id, pageIndex) { mutableStateOf(draft ?: existing?.content.orEmpty()) }
     FolioDialog(
         expanded = true,
-        fillAlpha = FolioTheme.readerPanelVeilAlpha,
+        fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
         readerMaterial = true,
         onDismissRequest = onDismiss,
-        title = "Note — page ${pageIndex + 1}",
+        title = "Note",
     ) {
+        Text(sourceLabel ?: "Page ${pageIndex + 1}", style = FolioTheme.typography.labelMedium,
+            color = FolioTheme.colors.onSurfaceVariant)
         OutlinedTextField(
             value = text,
-            onValueChange = { text = it },
+            onValueChange = { text = it; onDraftChange(it) },
             label = { Text("Note") },
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(
+        Text("Closing keeps this draft while you stay in the reader.", style = FolioTheme.typography.bodySmall,
+            color = FolioTheme.colors.onSurfaceVariant)
+        androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 16.dp),
             horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-            Spacer(Modifier.width(8.dp))
+            TextButton(onClick = onDiscard) { Text("Discard draft") }
+            TextButton(onClick = onDismiss) { Text("Keep draft") }
             Button(
                 onClick = {
                     onSave(text.trim())
@@ -406,7 +414,7 @@ internal fun NotesListDialog(
 
     FolioDialog(
         expanded = true,
-        fillAlpha = FolioTheme.readerPanelVeilAlpha,
+        fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
         readerMaterial = true,
         onDismissRequest = onDismiss,
         title = "Manga notes",

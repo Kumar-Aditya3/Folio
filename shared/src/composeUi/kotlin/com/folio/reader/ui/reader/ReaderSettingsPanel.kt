@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
@@ -147,9 +148,8 @@ fun ReaderSettingsPanel(
         }
 
         if (scopeControlEnabled) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ReaderLocationLabel("APPLIES TO")
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FolioChip(selected = !applyToAll, onClick = { applyToAll = false }, label = "This book",
                         modifier = Modifier.semantics { selected = !applyToAll })
@@ -164,7 +164,6 @@ fun ReaderSettingsPanel(
             // opens or closes, and only the scrollable range below the last row grows.
             .padding(bottom = readerImeBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(FolioTokens.space3)) {
-        com.folio.reader.experience.ReaderPresetSettings(settings, apply)
         ReadingTypeSpecimen(settings)
 
         // ── TEXT ────────────────────────────────────────────────────────────
@@ -182,6 +181,7 @@ fun ReaderSettingsPanel(
                     IconButton(
                         onClick = { apply(settings.copy(fontSize = (settings.fontSize - 1f).coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP))) },
                         modifier = Modifier.folioSettingsChoice(false, FolioShapes.chip)
+                            .semantics { contentDescription = "Decrease text size" }
                     ) {
                         Text("A−", style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
                     }
@@ -194,6 +194,7 @@ fun ReaderSettingsPanel(
                     IconButton(
                         onClick = { apply(settings.copy(fontSize = (settings.fontSize + 1f).coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP))) },
                         modifier = Modifier.folioSettingsChoice(false, FolioShapes.chip)
+                            .semantics { contentDescription = "Increase text size" }
                     ) {
                         Text("A+", style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface)
                     }
@@ -218,9 +219,17 @@ fun ReaderSettingsPanel(
                 )
             }
 
-            // Font weight — a first-class in-reader lever now the bundled faces
-            // are variable (BundledFonts.isVariable), so every step from Light to
-            // Bold renders from the one file instead of snapping to a pinned face.
+            LabeledSlider(
+                label = "Line spacing",
+                valueLabel = "%.1f".format(settings.lineHeight),
+                overridden = "lineHeight" in overriddenFields,
+                value = settings.lineHeight,
+                valueRange = 1f..3f,
+                accent = accentText,
+                onValueChange = { apply(settings.copy(lineHeight = it)) },
+            )
+
+            ReaderToolDisclosure("Advanced typography", "Weight and paragraph spacing") {
             SegmentedRow(
                 label = "Weight",
                 overridden = "fontWeight" in overriddenFields,
@@ -234,17 +243,6 @@ fun ReaderSettingsPanel(
                 onSelect = { value -> value.toIntOrNull()?.let { apply(settings.copy(fontWeight = it)) } },
             )
 
-            // Line spacing
-            LabeledSlider(
-                label = "Line spacing",
-                valueLabel = "%.1f".format(settings.lineHeight),
-                overridden = "lineHeight" in overriddenFields,
-                value = settings.lineHeight,
-                valueRange = 1f..3f,
-                accent = accentText,
-                onValueChange = { apply(settings.copy(lineHeight = it)) },
-            )
-
             // Paragraph spacing — the gap between paragraphs, authored in em so
             // it tracks text size. Pairs with line spacing above.
             LabeledSlider(
@@ -256,6 +254,7 @@ fun ReaderSettingsPanel(
                 accent = accentText,
                 onValueChange = { apply(settings.copy(paragraphSpacing = it)) },
             )
+            }
         }
 
         FolioRule()
@@ -301,7 +300,7 @@ fun ReaderSettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(FolioTokens.space1)
                 ) {
-                    Text("Theme", style = FolioTheme.typography.labelLarge, color = FolioTheme.colors.onSurfaceVariant)
+                    Text("Paper & ink", style = FolioTheme.typography.labelLarge, color = FolioTheme.colors.onSurfaceVariant)
                     OverrideDot("themeId" in overriddenFields || "customTheme" in overriddenFields)
                 }
                 val listState = rememberLazyListState()
@@ -387,24 +386,22 @@ fun ReaderSettingsPanel(
                     Text("Highlight", style = FolioTheme.typography.labelLarge, color = FolioTheme.colors.onSurfaceVariant)
                     OverrideDot("highlightColorIndex" in overriddenFields)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
                     (settings.customTheme ?: com.folio.reader.settings.Theme.getPreset(settings.themeId))
                         .highlightColors.forEachIndexed { index, argb ->
                             val selected = index == settings.highlightColorIndex
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(FolioShapes.chip)
-                                    .background(Color(argb))
+                            Box(Modifier.size(48.dp)
+                                .semantics { contentDescription = "Highlight colour ${index + 1}" }
+                                .selectable(selected, role = Role.RadioButton,
+                                    onClick = { apply(settings.copy(highlightColorIndex = index)) }),
+                                contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(24.dp).clip(FolioShapes.chip).background(Color(argb))
                                     .border(
                                         width = if (selected) 2.dp else 1.dp,
                                         color = if (selected) accentText else FolioTheme.colors.outline,
                                         shape = FolioShapes.chip
-                                    )
-                                    .clickable {
-                                        apply(settings.copy(highlightColorIndex = index))
-                                    }
-                            )
+                                    ))
+                            }
                         }
                 }
             }
@@ -413,7 +410,7 @@ fun ReaderSettingsPanel(
         FolioRule()
 
         // ── COMFORT ─────────────────────────────────────────────────────────
-        PanelSection("Comfort") {
+        ReaderToolDisclosure("Comfort & chrome", "Light, warmth and editorial accents") {
             // Light — the device's own screen brightness. Dimming the page instead
             // washed the ink, and brightness is a property of the hardware, not a
             // reading preference worth storing or syncing.
@@ -499,9 +496,14 @@ fun ReaderSettingsPanel(
         }
 
         FolioRule()
+        ReaderToolDisclosure("Reading presets", "Save or restore a complete reading setup") {
+            com.folio.reader.experience.ReaderPresetSettings(settings, apply)
+        }
         com.folio.reader.experience.ReaderSoundscapeSettings(settings, apply)
         FolioRule()
-        com.folio.reader.experience.ReaderTimeSettings()
+        ReaderToolDisclosure("Reading time & reflections") {
+            com.folio.reader.experience.ReaderTimeSettings()
+        }
         if (scopeControlEnabled) {
             TextButton(
                 onClick = { onResetBook?.invoke() },

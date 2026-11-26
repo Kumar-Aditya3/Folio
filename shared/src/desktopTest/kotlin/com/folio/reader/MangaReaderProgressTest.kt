@@ -46,6 +46,10 @@ import com.folio.reader.ui.manga.openNote
 import com.folio.reader.ui.manga.pageKey
 import com.folio.reader.ui.manga.resolvePreviewImage
 import com.folio.reader.ui.manga.MangaCachedPage
+import com.folio.reader.ui.manga.ReaderPage
+import com.folio.reader.ui.manga.pageAspectGet
+import com.folio.reader.ui.manga.pageAspectPut
+import com.folio.reader.ui.manga.resolvePageImage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -228,6 +232,7 @@ class MangaReaderProgressTest {
         private val gates: Map<String, CompletableDeferred<Unit>> = emptyMap(),
         private val imageGates: Map<String, CompletableDeferred<Unit>> = emptyMap(),
         private val imageBytes: ByteArray = ByteArray(16) { it.toByte() },
+        private val imageData: ((String) -> ByteArray)? = null,
     ) : MangaBackend {
         /**
          * Every page-list fetch, in the order the source was asked.
@@ -272,7 +277,7 @@ class MangaReaderProgressTest {
         ): MangaImageData {
             pageImageFetches += page.url.orEmpty()
             imageGates[page.url]?.await()
-            return MangaImageData(imageBytes, "image/png")
+            return MangaImageData(imageData?.invoke(page.url.orEmpty()) ?: imageBytes, "image/png")
         }
 
         override suspend fun fetchCover(sourceId: Long, thumbnailUrl: String?): ByteArray? = null
@@ -398,6 +403,68 @@ class MangaReaderProgressTest {
     }
 
     // ---------- Offline downloads ----------
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)
+    @Test
+    fun failedPageRetriesOnlyItsOwnImageAndKeepsReadingProgress() = runBlocking {
+        val chapter = seedChapters(linkedMapOf("/c1" to 40)).single()
+        val image = java.awt.image.BufferedImage(12, 18, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val png = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val backend = FakeBackend(pageListsFor(listOf(chapter)), imageBytes = png,
+            imageData = { url -> if (url == "/c1/p32" && attempts.getAndIncrement() == 0) byteArrayOf(0) else png })
+        val vm = newReaderVm(backend)
+        var scene: androidx.compose.ui.ImageComposeScene? = null
+        var frame = 0L
+        try {
+            vm.open(manga, chapter)
+            awaitCondition(message = "chapter opens") { !vm.loading.value && vm.pages.value.size == 40 }
+            vm.resolvePageImage(31)
+            val key = vm.pageKey(32)
+            pageAspectPut(key, .5f)
+            javax.swing.SwingUtilities.invokeAndWait {
+                scene = androidx.compose.ui.ImageComposeScene(300, 500) {
+                    com.folio.reader.ui.theme.FolioTheme.MaterialTheme(darkTheme = true) { ReaderPage(vm, 32) }
+                }
+            }
+            var retryVisible = false
+            awaitCondition(message = "failed page exposes its own retry") {
+                javax.swing.SwingUtilities.invokeAndWait {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    scene!!.render(frame++ * 100_000_000L).close()
+                    retryVisible = scene!!.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }.any {
+                        it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription)?.contains("Retry page 33") == true
+                    }
+                }
+                retryVisible
+            }
+            assertEquals(.5f, pageAspectGet(key), "Failure lost the learned placeholder aspect ratio")
+            javax.swing.SwingUtilities.invokeAndWait {
+                val retry = scene!!.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }.first {
+                    it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription)?.contains("Retry page 33") == true
+                }
+                assertNotNull(retry.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action).invoke()
+            }
+            var loaded = false
+            awaitCondition(message = "retry decodes the replacement image") {
+                javax.swing.SwingUtilities.invokeAndWait {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    scene!!.render(frame++ * 100_000_000L).close()
+                    loaded = scene!!.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }.any {
+                        it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription)?.contains("Page 33") == true
+                    }
+                }
+                loaded
+            }
+            vm.resolvePageImage(31)
+            assertEquals(2, backend.pageImageFetches.count { it == "/c1/p32" })
+            assertEquals(1, backend.pageImageFetches.count { it == "/c1/p31" }, "Retry discarded a neighbouring cache entry")
+            assertEquals(0, vm.currentIndex.value)
+        } finally {
+            javax.swing.SwingUtilities.invokeAndWait { scene?.close() }
+            vm.close()
+        }
+    }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)
     @Test
@@ -846,7 +913,7 @@ class MangaReaderProgressTest {
     }
 
     @Test
-    fun continueRespectsActiveChapterFilter() = runBlocking {
+    fun continueIgnoresActiveChapterFilter() = runBlocking {
         val chapters = seedChapters(linkedMapOf("/c1" to 3, "/c2" to 3, "/c3" to 3))
         val (c1, c2, _) = chapters
         chapterRepo.chapters[c2.id] = c2.copy(bookmarked = true)
@@ -855,8 +922,8 @@ class MangaReaderProgressTest {
         awaitCondition(message = "detail loads") { vm.chapters.value.isNotEmpty() }
         vm.setChapterFilter(ChapterFilter.BOOKMARKED)
 
-        assertEquals(c2.id, vm.nextChapterToRead()?.id,
-            "with a bookmark filter, Continue jumps to the first unread bookmarked chapter")
+        assertEquals(c1.id, vm.nextChapterToRead()?.id,
+            "Continue follows reading progress, not the visible chapter filter")
     }
 
     @Test

@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Clock
@@ -90,8 +92,18 @@ fun languageLabel(lang: String): String {
 class BrowseViewModel(
     val backend: MangaBackend,
     private val mangaRepo: MangaRepository,
+    private val settingsRepo: com.folio.reader.database.SettingsRepository? = null,
 ) {
     val scope = mangaVmScope()
+
+    val lastBrowsedSourceId = MutableStateFlow<Long?>(null)
+    private var sourceVisitSave: kotlinx.coroutines.Job? = null
+
+    fun recordSourceVisit(sourceId: Long) {
+        lastBrowsedSourceId.value = sourceId
+        sourceVisitSave?.cancel()
+        sourceVisitSave = scope.launch { settingsRepo?.setRaw("manga.lastBrowsedSource", sourceId.toString()) }
+    }
 
     val supportsExtensions = backend.supportsExtensions
 
@@ -121,6 +133,8 @@ class BrowseViewModel(
     fun setSourceLanguages(languages: Set<String>) {
         val normalised = languages.map { it.lowercase() }.toSet()
         sourceLanguages.value = normalised
+        heldGlobalQuery = null
+        if (globalQuery.value.isNotBlank()) globalSearch(globalQuery.value)
         scope.launch { backend.setSourceLanguages(normalised) }
     }
 
@@ -154,7 +168,7 @@ class BrowseViewModel(
         val items: List<MangaBrowseItem> = emptyList(),
         val loading: Boolean = true,
         val error: String? = null,
-        /** Relevance of the section's strongest match; sections order by this, not arrival. */
+        /** Relevance of the section's strongest match; the source row itself stays in place. */
         val bestScore: Int = 0,
     )
 
@@ -164,8 +178,8 @@ class BrowseViewModel(
     /** True while the installed-source list is still resolving before a search can fan out. */
     val preparingSources = MutableStateFlow(false)
     private var globalJob: kotlinx.coroutines.Job? = null
+    private var globalRequest = 0
     private val searchGate = kotlinx.coroutines.sync.Semaphore(5)
-    private val searchArrival = MutableStateFlow<List<Long>>(emptyList())
     /** Query whose results are currently held — streaming or complete. Set the moment
      *  the fan-out starts, so re-entering composition with the same query never restarts
      *  the network round-trip even while slow sources are still answering. Cleared only
@@ -189,24 +203,11 @@ class BrowseViewModel(
     var globalListScrollIndex: Int = 0
     var globalListScrollOffset: Int = 0
 
-    /**
-     * Search sections in display order: sources that already found something come first,
-     * ranked by how well their best result matches the query (an exact title match beats
-     * a fuzzy one no matter which source answered first); ties keep arrival order so the
-     * streaming feel survives. Still-searching sources follow, then errors.
-     */
-    val globalResultsOrdered: StateFlow<List<GlobalSourceResult>> =
-        combine(globalResults, searchArrival) { list, arrival ->
-            list.filter { it.items.isNotEmpty() || it.loading || it.error != null }
-                .sortedWith(
-                    compareByDescending<GlobalSourceResult> { it.items.isNotEmpty() }
-                        .thenByDescending { it.bestScore }
-                        .thenBy {
-                            val idx = arrival.indexOf(it.source.id)
-                            if (idx < 0) Int.MAX_VALUE else idx
-                        },
-                )
-        }.stateIn(scope, SharingStarted.Lazily, emptyList())
+    /** Keep each source heading with its matches as stronger answers arrive. Ties keep source order. */
+    val globalResultsOrdered: StateFlow<List<GlobalSourceResult>> = globalResults
+        .map { rows -> rows.sortedWith(compareByDescending<GlobalSourceResult> { it.items.isNotEmpty() }
+            .thenByDescending { it.bestScore }.thenBy { it.error != null }) }
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     fun toggleSearch() {
         val next = !searchActive.value
@@ -215,8 +216,8 @@ class BrowseViewModel(
             // Closing the search bar stops the fan-out but keeps the query text, so
             // reopening resumes where the user left off.
             globalJob?.cancel()
+            globalRequest++
             globalResults.value = emptyList()
-            searchArrival.value = emptyList()
             preparingSources.value = false
             heldGlobalQuery = null
         }
@@ -225,74 +226,78 @@ class BrowseViewModel(
     fun exitSearch() {
         searchActive.value = false
         globalJob?.cancel()
+        globalRequest++
         globalResults.value = emptyList()
-        searchArrival.value = emptyList()
         preparingSources.value = false
         heldGlobalQuery = null
     }
 
-    fun globalSearch(query: String) {
+    fun retryGlobalSearch() = globalSearch(globalQuery.value, retryFailed = true)
+
+    fun globalSearch(query: String, retryFailed: Boolean = false) {
         globalQuery.value = query
         // Skip re-search when results for this exact query are already held — or
         // still streaming in. This is what prevents LaunchedEffect(searchingSources, query)
         // from re-firing the network fan-out every time the screen re-enters composition;
         // gating on completion alone re-searched whenever a slow source was still answering.
-        if (query == heldGlobalQuery && (globalResults.value.isNotEmpty() || globalJob?.isActive == true)) return
+        if (!retryFailed && query == heldGlobalQuery && (globalResults.value.isNotEmpty() || globalJob?.isActive == true)) return
+        val retained = if (retryFailed && query == heldGlobalQuery) globalResults.value else emptyList()
+        val request = ++globalRequest
         globalJob?.cancel()
         if (query.isBlank()) {
             globalResults.value = emptyList()
-            searchArrival.value = emptyList()
             preparingSources.value = false
             heldGlobalQuery = null
             return
         }
         heldGlobalQuery = query
+        globalResults.value = retained.map { if (it.error != null || it.loading) it.copy(loading = true, error = null) else it }
+        preparingSources.value = retained.isEmpty()
         globalJob = scope.launch {
-            preparingSources.value = true
             // Sources load asynchronously as extensions unpack; an empty snapshot would
             // silently search nothing. Await the first non-empty list instead. The
             // language filter applies here too: searching forty per-language copies of
             // the same site is slower and no more useful than searching the ones the
             // reader can read.
-            val targets = if (visibleSources.value.isNotEmpty()) {
-                visibleSources.value
+            val targets = if (retained.isNotEmpty()) {
+                retained.map { it.source }
+            } else if (sources.value.isNotEmpty()) {
+                filterSourcesByLanguage(sources.value, sourceLanguages.value)
             } else {
                 // Bounded wait: an unbounded first { it.isNotEmpty() } strands the search
                 // (and the spinner) forever when no non-empty source list ever arrives: no
                 // extension installed, a stalled source init, or a language filter that
                 // empties the list. Time out and fall through to the empty-targets path.
                 withTimeoutOrNull(SOURCE_WAIT_TIMEOUT_MS) {
-                    visibleSources.first { it.isNotEmpty() }
+                    sources.first { it.isNotEmpty() }.let { filterSourcesByLanguage(it, sourceLanguages.value) }
                 }
             }
+            if (request != globalRequest) return@launch
             if (targets.isNullOrEmpty()) {
                 // Timed out (null) or resolved empty: nothing to search. Clear any stale
                 // results and drop the spinner so the UI never sticks on "preparing sources".
                 globalResults.value = emptyList()
-                searchArrival.value = emptyList()
                 preparingSources.value = false
                 return@launch
             }
-            globalResults.value = targets.map { GlobalSourceResult(it) }
-            searchArrival.value = emptyList()
+            val successful = retained.filter { !it.loading && it.error == null }.associateBy { it.source.id }
+            globalResults.value = targets.map { successful[it.id] ?: GlobalSourceResult(it) }
             preparingSources.value = false
-            targets.map { source ->
+            targets.filterNot { it.id in successful }.map { source ->
                 launch {
                     searchGate.withPermit {
                         try {
                             val page = backend.fetchBrowse(source.id, 1, BrowseMode.POPULAR, query, null)
+                            if (request != globalRequest) return@withPermit
                             // Sources answer in their own order; rank what they return so a
                             // stronger title match is never buried below a weak one. The sort
                             // is stable, so equal scores keep the source's own ordering.
                             val ranked = MangaSearchRanker.rank(page.items, query)
-                            if (ranked.isNotEmpty()) {
-                                searchArrival.value = searchArrival.value + source.id
-                            }
                             setGlobalResult(source.id) {
                                 it.copy(
                                     items = ranked,
                                     loading = false,
-                                    error = if (ranked.isEmpty()) "No results" else null,
+                                    error = null,
                                     bestScore = ranked.firstOrNull()
                                         ?.let { item -> MangaSearchRanker.score(query, item.title) }
                                         ?: 0,
@@ -301,6 +306,7 @@ class BrowseViewModel(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
+                            if (request != globalRequest) return@withPermit
                             setGlobalResult(source.id) {
                                 it.copy(loading = false, error = e.message ?: "Search failed")
                             }
@@ -312,7 +318,7 @@ class BrowseViewModel(
     }
 
     private fun setGlobalResult(sourceId: Long, transform: (GlobalSourceResult) -> GlobalSourceResult) {
-        globalResults.value = globalResults.value.map { if (it.source.id == sourceId) transform(it) else it }
+        globalResults.update { rows -> rows.map { if (it.source.id == sourceId) transform(it) else it } }
     }
 
     /** Opens a search result: persists it for the detail screen without adding to library. */
@@ -342,6 +348,11 @@ class BrowseViewModel(
     }
 
     init {
+        scope.launch {
+            val restored = settingsRepo?.getRaw("manga.lastBrowsedSource")?.toLongOrNull()
+            // A live visit wins over a slow settings read during startup.
+            lastBrowsedSourceId.compareAndSet(null, restored)
+        }
         scope.launch { repos.value = backend.getRepos() }
         scope.launch { nsfw.value = backend.getShowNsfwSources() }
         scope.launch {
@@ -438,9 +449,14 @@ class SourceBrowseViewModel(
 
     val state = MutableStateFlow(BrowseState(query = initialQuery))
     val filterTemplate = MutableStateFlow<List<MangaFilter>>(emptyList())
+    val libraryUrls: StateFlow<Set<String>> = mangaRepo.observeAll()
+        .map { entries -> entries.filter { it.sourceId == source.id && it.inLibrary }.mapTo(mutableSetOf()) { it.url } }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     var gridScrollIndex: Int = 0
     var gridScrollOffset: Int = 0
+    private var browseJob: kotlinx.coroutines.Job? = null
+    private var nextPageJob: kotlinx.coroutines.Job? = null
 
     private data class CacheKey(val sourceId: Long, val query: String, val mode: BrowseMode)
     companion object {
@@ -473,7 +489,9 @@ class SourceBrowseViewModel(
     }
 
     fun reload(mode: BrowseMode, query: String, filters: List<MangaFilter>?) {
-        scope.launch {
+        browseJob?.cancel()
+        nextPageJob?.cancel()
+        browseJob = scope.launch {
             val cacheKey = CacheKey(source.id, query, mode)
             val cached = getCached(cacheKey)
             if (cached != null && cached.items.isNotEmpty() && filters == null) {
@@ -483,6 +501,7 @@ class SourceBrowseViewModel(
             state.value = BrowseState(mode = mode, query = query, filters = filters, loading = true)
             try {
                 val result = backend.fetchBrowse(source.id, 1, mode, query, filters)
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
                 val newState = state.value.copy(
                     items = MangaSearchRanker.rank(result.items, query),
                     page = 1,
@@ -497,6 +516,7 @@ class SourceBrowseViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
                 state.value = state.value.copy(loading = false, error = e.message ?: "Failed to load")
             }
         }
@@ -504,8 +524,8 @@ class SourceBrowseViewModel(
 
     fun loadNextPage() {
         val current = state.value
-        if (current.loading || current.loadingNext || !current.hasNextPage) return
-        scope.launch {
+        if (current.loading || current.loadingNext || nextPageJob?.isActive == true || !current.hasNextPage) return
+        nextPageJob = scope.launch {
             state.value = current.copy(loadingNext = true)
             try {
                 val result = backend.fetchBrowse(
@@ -515,8 +535,9 @@ class SourceBrowseViewModel(
                     current.query,
                     current.filters,
                 )
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
                 state.value = state.value.copy(
-                    items = state.value.items + MangaSearchRanker.rank(result.items, current.query),
+                    items = (state.value.items + MangaSearchRanker.rank(result.items, current.query)).distinctBy { it.url },
                     page = current.page + 1,
                     hasNextPage = result.hasNextPage,
                     loadingNext = false,
@@ -525,6 +546,7 @@ class SourceBrowseViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
                 state.value = state.value.copy(loadingNext = false, error = e.message ?: "Failed to load")
             }
         }

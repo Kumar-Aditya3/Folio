@@ -105,7 +105,7 @@ fun ExtensionsScreen(
 
     val nsfw by viewModel.nsfw.collectAsState()
     val visibleExt = extensions.filter { nsfw || !it.isNsfw }
-    val installed = visibleExt.filter { it.isInstalled }
+    val installed = visibleExt.filter { it.isInstalled && !it.isUntrusted }
     val untrusted = visibleExt.filter { it.isUntrusted }
     val available = visibleExt.filter { !it.isInstalled && !it.isUntrusted }
     var extQuery by remember { mutableStateOf("") }
@@ -119,6 +119,7 @@ fun ExtensionsScreen(
     var justInstalledPkg by remember { mutableStateOf<String?>(null) }
     // The extension whose trust confirmation is currently shown at screen level.
     var pendingTrust by remember { mutableStateOf<ExtensionEntry?>(null) }
+    var initialTabChosen by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (viewModel.supportsExtensions && available.isEmpty()) {
@@ -126,7 +127,14 @@ fun ExtensionsScreen(
         }
     }
     LaunchedEffect(extensions) {
-        if (installed.isEmpty() && available.isNotEmpty() && tab == 0) tab = 1
+        if (!initialTabChosen && visibleExt.isNotEmpty()) {
+            tab = when {
+                installed.isNotEmpty() -> 0
+                untrusted.isNotEmpty() -> 2
+                else -> 1
+            }
+            initialTabChosen = true
+        }
         // As soon as a just-installed extension finishes and lands as untrusted,
         // surface its trust prompt immediately so it can be enabled without hunting
         // for the Untrusted tab. Only the extension the user just installed triggers
@@ -186,6 +194,21 @@ fun ExtensionsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
+            item(key = "extension-scope") {
+                Column(Modifier.padding(bottom = FolioTokens.space2), verticalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
+                    Text(
+                        if (extQuery.isNotBlank()) "Search across installed, available and untrusted extensions"
+                        else when (tab) {
+                            0 -> "${installed.size} installed / ${installed.count { it.hasUpdate }} updates available"
+                            1 -> "${available.size} available to install"
+                            else -> "${untrusted.size} waiting for your trust decision"
+                        },
+                        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
+                    )
+                    if (!nsfw && extensions.any { it.isNsfw }) Text("NSFW extensions hidden. Change this in Source options.",
+                        style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant)
+                }
+            }
             val problems = listOfNotNull(trustError) + repoErrors + loadErrors.map { "Extension could not load: $it" }
             if (problems.isNotEmpty()) item(key = "extension-problems") {
                 FolioHubSection("Needs attention", FolioTheme.colors.error) {
@@ -224,12 +247,22 @@ fun ExtensionsScreen(
                     )
                 }
             }
-            val groups = shown.groupBy { it.lang ?: "all" }.toList()
-                .sortedWith(compareByDescending<Pair<String, List<ExtensionEntry>>> { it.first == "en" }
-                    .thenBy { languageLabel(it.first) })
-            groups.forEachIndexed { groupIndex, (lang, entries) ->
-                item(key = "extension-language-$lang") {
-                    BrowseGroupHeading(languageLabel(lang), first = groupIndex == 0)
+            val stateHeadings = listOf("In progress", "Needs attention", "Review trust", "Updates available")
+            val groups = shown.groupBy { entry ->
+                when {
+                    installStates[entry.pkgName] in setOf(ExtensionInstallStep.Pending, ExtensionInstallStep.Downloading, ExtensionInstallStep.Installing) -> "In progress"
+                    installStates[entry.pkgName] == ExtensionInstallStep.Error -> "Needs attention"
+                    entry.isUntrusted -> "Review trust"
+                    entry.hasUpdate -> "Updates available"
+                    else -> languageLabel(entry.lang ?: "all")
+                }
+            }.toList().sortedWith(compareBy<Pair<String, List<ExtensionEntry>>> {
+                stateHeadings.indexOf(it.first).takeIf { index -> index >= 0 } ?: stateHeadings.size
+            }.thenBy { it.first })
+            groups.forEachIndexed { groupIndex, (heading, rows) ->
+                val entries = rows.sortedBy { it.name.lowercase() }
+                item(key = "extension-group-$heading") {
+                    BrowseGroupHeading(heading, first = groupIndex == 0)
                 }
                 itemsIndexed(entries, key = { _, entry -> entry.pkgName }) { index, entry ->
                     FolioHubGroupItem(index == 0, index == entries.lastIndex) {
@@ -300,7 +333,7 @@ fun ExtensionsScreen(
                     // rather than as a raw Material checkbox row occupying the masthead.
                     Box {
                         IconButton(onClick = { overflowOpen = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "More")
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Source options")
                         }
                         com.folio.reader.ui.components.FolioMenu(
                             expanded = overflowOpen,
@@ -458,12 +491,13 @@ internal fun ExtensionRow(
     var menuOpen by remember { mutableStateOf(false) }
     val busy = installStep in setOf(ExtensionInstallStep.Pending, ExtensionInstallStep.Downloading, ExtensionInstallStep.Installing)
     val status = when {
-        installStep == ExtensionInstallStep.Error -> "Install failed"
+        installStep == ExtensionInstallStep.Error -> if (entry.isInstalled) "Update failed" else "Install failed"
         installStep == ExtensionInstallStep.Downloading -> "Downloading"
         installStep == ExtensionInstallStep.Installing -> "Installing"
         installStep == ExtensionInstallStep.Pending -> "Queued"
         entry.isUntrusted -> "Needs your trust"
         entry.hasUpdate -> "Update available"
+        entry.isObsolete -> "No longer in the catalog"
         entry.isInstalled -> "Installed"
         else -> "Available"
     }
@@ -471,17 +505,17 @@ internal fun ExtensionRow(
         entry.sourceNames.filterNot { it.equals(entry.name, ignoreCase = true) }.joinToString(", ").takeIf { it.isNotBlank() })
         .joinToString(" · ")
     FolioHubRow(Icons.Filled.Extension, entry.name, subtitle, colors.tertiary, last = last,
-        trailingInline = entry.isInstalled && !entry.hasUpdate,
+        trailingInline = entry.isInstalled && !entry.hasUpdate && !entry.isUntrusted && installStep != ExtensionInstallStep.Error,
         trailing = {
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 when {
                     busy -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.tertiary)
                     entry.isUntrusted -> TextButton(onClick = { showTrustConfirm = true }) { Text("Review", color = colors.tertiary) }
-                    installStep == ExtensionInstallStep.Error -> TextButton(onClick = onInstall) { Text("Retry", color = colors.tertiary) }
+                    installStep == ExtensionInstallStep.Error -> TextButton(onClick = if (entry.isInstalled) onUpdate else onInstall) { Text("Retry", color = colors.tertiary) }
                     entry.isInstalled && entry.hasUpdate -> TextButton(onClick = onUpdate) { Text("Update", color = colors.tertiary) }
                     !entry.isInstalled -> TextButton(onClick = onInstall) { Text("Install", color = colors.tertiary) }
                 }
-                if (entry.isInstalled && !busy) Box {
+                if ((entry.isInstalled || entry.isUntrusted) && !busy) Box {
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(Icons.Filled.MoreVert, "Options for ${entry.name}", Modifier.size(19.dp), colors.onSurfaceVariant)
                     }
@@ -555,7 +589,7 @@ private fun TrustExtensionDialog(
         ) {
             TextButton(onClick = onDismiss) { Text("Cancel") }
             Spacer(Modifier.width(8.dp))
-            Button(onClick = onConfirm) { Text("Trust") }
+            Button(onClick = onConfirm) { Text("Trust and enable") }
         }
     }
 }

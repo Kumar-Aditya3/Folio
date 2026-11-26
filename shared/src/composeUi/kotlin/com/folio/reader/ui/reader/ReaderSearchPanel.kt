@@ -25,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -32,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +64,8 @@ internal fun ReaderSearchPanel(
     currentSpineIndex: Int,
     onResultClick: (SearchResult) -> Unit,
     onDismiss: () -> Unit,
+    failure: String? = null,
+    selectedResult: SearchResult? = null,
 ) {
     // The same sweep as the other side panels: it enters reading as a capsule and settles to the
     // sheet's corner, so the panel reads as sliding in from the edge rather than being pasted on.
@@ -76,8 +81,15 @@ internal fun ReaderSearchPanel(
     // The magnifier was just tapped, so the field is what the reader wants to type into. Guarded
     // because requesting focus before the node is attached throws.
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun showResult(hit: SearchResult) {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        onResultClick(hit)
+    }
     LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+        if (query.isBlank()) runCatching { focusRequester.requestFocus() }
     }
 
     Column(
@@ -93,7 +105,7 @@ internal fun ReaderSearchPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "Search",
+                "Find in Book",
                 style = FolioTheme.typography.titleMedium,
                 color = FolioTheme.colors.onSurface
             )
@@ -120,9 +132,11 @@ internal fun ReaderSearchPanel(
             textStyle = FolioTheme.typography.bodyMedium,
             placeholder = {
                 Text(
-                    "Search this book",
+                    "Find in book",
                     style = FolioTheme.typography.bodySmall,
-                    color = FolioTheme.colors.onSurfaceVariant
+                    color = FolioTheme.colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             },
             leadingIcon = {
@@ -139,17 +153,38 @@ internal fun ReaderSearchPanel(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
         }
 
+        Text("Literal text, ignoring case and repeated spaces. Matches are checked against the displayed chapter.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+        if (failure != null) SearchHint(failure)
+        if (!searching && results.isNotEmpty()) {
+            val selected = results.indexOf(selectedResult)
+            Text(if (selected < 0) "${results.size} indexed text matches" else "${selected + 1} of ${results.size} indexed matches",
+                Modifier.padding(horizontal = 16.dp), style = FolioTheme.typography.labelMedium,
+                color = FolioTheme.colors.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { showResult(results[selected - 1]) }, enabled = selected > 0) {
+                    Text("Previous")
+                }
+                if (selected >= 0) TextButton(onClick = onDismiss) { Text("Read here") }
+                TextButton(onClick = { showResult(results[(selected + 1).coerceAtLeast(0)]) }, enabled = selected < results.lastIndex) {
+                    Text("Next")
+                }
+            }
+        }
+
         when {
-            query.isBlank() -> SearchHint("Type to search this book.")
-            results.isEmpty() && !searching -> SearchHint("No matches in this book.")
+            query.isBlank() -> SearchHint("Type a word or phrase. No special query syntax is needed.")
+            searching && results.isEmpty() -> SearchHint("Finding exact text...")
+            results.isEmpty() && failure == null -> SearchHint("No literal text matches in this book.")
             else -> LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(bottom = readerImeBottomPadding())) {
-                items(results, key = { "${it.chapterId}:${it.spineIndex}:${it.context.hashCode()}" }) { hit ->
+                items(results, key = { "${it.chapterId}:${it.spineIndex}:${it.findOccurrence}" }) { hit ->
                     val here = hit.spineIndex == currentSpineIndex
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onResultClick(hit) }
+                            .clickable { showResult(hit) }
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -174,13 +209,9 @@ internal fun ReaderSearchPanel(
                             }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = hit.context.trim(),
-                            style = FolioTheme.typography.bodySmall,
-                            color = FolioTheme.colors.onSurfaceVariant,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        com.folio.reader.ui.search.SnippetText(hit.context.trim(), maxLines = 3, query = query)
+                        Text(if (hit.findText != null) "Show match ${hit.findOccurrence + 1} in chapter" else "Open chapter",
+                            style = FolioTheme.typography.labelSmall, color = accent)
                     }
                     HorizontalDivider(color = FolioTheme.colors.outlineVariant)
                 }

@@ -13,7 +13,8 @@ import com.folio.reader.manga.chapterId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
@@ -52,7 +53,9 @@ class MangaDetailViewModel(
     /** Live download state per chapter id (queued / downloading with progress / done). */
     val downloadStates: kotlinx.coroutines.flow.StateFlow<Map<String, com.folio.reader.manga.MangaDownload>> =
         downloadRepo?.observeQueue()
-            ?.map { list -> list.associateBy { it.chapterId } }
+            ?.combine(manga) { list, current ->
+                list.filter { it.mangaId == current?.id }.associateBy { it.chapterId }
+            }
             ?.stateIn(scope, SharingStarted.Lazily, emptyMap())
             ?: MutableStateFlow(emptyMap())
 
@@ -307,9 +310,10 @@ class MangaDetailViewModel(
      */
     fun cancelAllDownloads() {
         val manager = downloadManager ?: return
+        val id = manga.value?.id ?: return
         scope.launch {
-            downloadStates.value.values
-                .filter { it.status != com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED }
+            downloadRepo?.observeQueue()?.first().orEmpty()
+                .filter { it.mangaId == id && it.status != com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED }
                 .forEach { manager.cancel(it.id) }
         }
     }
@@ -391,9 +395,8 @@ class MangaDetailViewModel(
     }
 
     /**
-     * Continue = the first unread chapter in STORY order within the active chapter
-     * filter (so bookmark/download filters jump to the first unread of that shelf);
-     * else the first chapter of the pool. Story order comes from chapter numbers
+     * Continue = the first unread chapter in STORY order across the whole series,
+     * regardless of list filters; else the first chapter. Story order comes from chapter numbers
      * (recovered from titles when the source leaves them unset), so it holds even
      * for sources that list chapters newest-first; the display sort toggle only
      * arranges the chapter list and never changes which chapter comes next.
@@ -402,8 +405,7 @@ class MangaDetailViewModel(
         val id = manga.value?.id ?: return null
         val all = chapterRepo.getChapters(id)
         if (all.isEmpty()) return null
-        val pool = filterChapters(all, chapterFilter.value).ifEmpty { all }
-            .sortedWith(STORY_ORDER)
+        val pool = all.sortedWith(STORY_ORDER)
         return pool.firstOrNull { !it.read } ?: pool.firstOrNull()
     }
 

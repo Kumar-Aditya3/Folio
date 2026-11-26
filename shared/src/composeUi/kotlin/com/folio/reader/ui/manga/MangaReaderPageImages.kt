@@ -14,6 +14,15 @@ private const val IMAGE_PREFETCH_NEXT_PAGES = 4
 
 suspend fun MangaReaderViewModel.resolvePageImage(index: Int): ByteArray? = resolvePageBytes(index)
 
+/** Retry one stable page, leaving neighbouring bytes and learned page geometry intact. */
+internal suspend fun MangaReaderViewModel.retryPageImage(key: String): ByteArray? {
+    synchronized(pageBytes) {
+        pageBytes.remove(key)?.let { pageBytesTotal -= it.size }
+    }
+    val index = indexForPageKey(key) ?: return null
+    return resolvePageImage(index)
+}
+
 /** Resolve previews by chapter identity: prepending chapters can shift combined indices. */
 internal suspend fun MangaReaderViewModel.resolvePreviewImage(chapterId: String, local: Int): ByteArray? {
     val key = "$chapterId:$local"

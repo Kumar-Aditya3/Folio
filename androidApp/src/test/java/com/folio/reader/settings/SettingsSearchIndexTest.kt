@@ -3,6 +3,19 @@ package com.folio.reader.settings
 import kotlin.test.*
 
 class SettingsSearchIndexTest {
+    @Test fun materialWorkbenchLeadsToThemesAndAllBackgroundsLeadToAnimations() {
+        for (name in listOf("optical materials", "crystal", "opal", "jade", "glass tint", "glass dye")) {
+            assertEquals(FolioSettingsCategory.THEMES, searchSettings(name).first().route)
+        }
+        for (name in listOf("prismatic", "caustics", "interference", "eclipse")) {
+            assertEquals(FolioSettingsCategory.ANIMATIONS, searchSettings(name).first().route)
+        }
+    }
+    @Test fun newBackgroundsAreDiscoverableByTheirNames() {
+        for (name in listOf("window shadows", "fluted glass", "embossed paper", "chladni patterns")) {
+            assertEquals(FolioSettingsCategory.ANIMATIONS, searchSettings(name).first().route)
+        }
+    }
     @Test fun searchFindsActionsByIntentAndRequiresEveryWord() {
         assertEquals(FolioSettingsCategory.DISCOVER, searchSettings("hide discover").first().route)
         assertEquals(FolioSettingsCategory.TRANSPARENCY, searchSettings("reader opacity").first().route)

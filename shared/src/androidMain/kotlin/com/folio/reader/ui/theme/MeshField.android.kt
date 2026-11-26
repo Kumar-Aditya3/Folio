@@ -148,6 +148,14 @@ actual fun FolioThemeField(
     vibrancy: Float,
     modifier: Modifier,
 ) {
+    kind.materialBackground()?.let { background ->
+        FolioStudioField(background, modifier, animate = animate)
+        return
+    }
+    if (kind.isOpticalField()) {
+        FolioOpticalField(kind, top, bottom, pools, animate, 1f, modifier)
+        return
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     // See FIELD_DARK_BACK_FOOT: a dark face's shader floor is the page, not the page's bloom.
     val back = if (isDark) {
@@ -160,12 +168,9 @@ actual fun FolioThemeField(
     // more of that colour. `up` is 0 at VIBRANCY_NEUTRAL, so the sink stays at its measured 0.52.
     val up = ((vibrancy - VIBRANCY_NEUTRAL) / (1f - VIBRANCY_NEUTRAL)).coerceIn(0f, 1f)
     val sink = FIELD_DARK_PALETTE_SINK * (1f - up * FIELD_DARK_SINK_RELAX)
-    // The resolved motion: the field's speed factor (from the preset, the field-motion lever and
-    // reduce-motion, which *crawls* the field rather than freezing it) and its amplitude factor.
-    // One entry point instead of a bare `animate` boolean whose `speed = 0` meaning was previously
-    // the app's only way to say less motion.
+    // Both the platform gate and the in-app motion preference can park the field.
     val motion = LocalMotion.current
-    val speedFactor = motion.fieldSpeedFactor
+    val speedFactor = if (animate && !motion.reduced) motion.fieldSpeedFactor else 0f
     val amplitudeFactor = motion.fieldIntensityFactor
 
     // The family's own pattern size, through the library's sizing rather than through 25 separate
@@ -271,8 +276,7 @@ private fun MirageField(
     // whatever the speed, because the clock lives inside Mirage as `withFrameNanos` - so
     // changing it costs no frames, which is what makes it free to expose. `startFrame`, the
     // library's other knob, is seeded by an unkeyed `remember` and is dead at every call site;
-    // `speed = 0` is the only value that stops the clock (a frozen frame - which reduce-motion
-    // no longer asks for: it asks for a crawl). Cost is governed separately, by
+    // `speed = 0` parks the picture under Reduced. Cost is governed separately, by
     // [FolioFieldCost] (render scale) and [FolioFieldOccluder] (presence).
     fun s(v: Float): Float = v * speedFactor
     // The family's amplitude at this room's gain: a dark face sits at the dark end and a light
@@ -283,7 +287,7 @@ private fun MirageField(
         kind.fieldAmplitude().at(fieldGain(isDark, vibrancy)) * amplitudeFactor
 
     // Only DotGrid needs parameter animation. Truly static families must not start this clock.
-    val tickPhase = if (kind == FolioFieldKind.DotGrid) {
+    val tickPhase = if (kind == FolioFieldKind.DotGrid && speedFactor > 0f) {
         rememberSlowPhases(listOf(FieldMotion.clocklessPeriodMs), FieldMotion.clocklessTickMs)
             .value.firstOrNull() ?: 0f
     } else {
@@ -297,6 +301,11 @@ private fun MirageField(
         if (isDark) palette.map { lerp(it, back, FIELD_DARK_PALETTE_SINK_EXTRA) } else palette
     }
     when (kind) {
+        FolioFieldKind.WindowShadows, FolioFieldKind.FlutedGlass,
+        FolioFieldKind.EmbossedPaper, FolioFieldKind.Chladni,
+        FolioFieldKind.PrismaticLight, FolioFieldKind.GlassCaustics,
+        FolioFieldKind.InterferenceArcs, FolioFieldKind.Eclipse ->
+            error("Portable optical fields are rendered before the platform dispatch")
         // GALLERY � a vast plaster wall whose light drifts under canvas grain. Corners shape keeps
         // the gradient pooled in the corners like a lit room; high softness, low intensity, grain on.
         FolioFieldKind.GrainGradient -> GrainGradient(

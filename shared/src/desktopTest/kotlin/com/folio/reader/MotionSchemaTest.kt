@@ -90,8 +90,7 @@ class MotionSchemaTest {
         assertEquals(0.9f, FolioFieldKind.ColorPanels.fieldSpeed())
         val reduced = resolveMotion(MotionPreferences(), MotionTier.STANDARD, systemReduced = true)
         val speed = requireNotNull(FolioFieldKind.Voronoi.fieldSpeed())
-        assertTrue(speed * reduced.fieldSpeedFactor > 0f)
-        assertTrue(speed * reduced.fieldSpeedFactor < speed)
+        assertEquals(0f, speed * reduced.fieldSpeedFactor)
     }
 
     @Test
@@ -321,13 +320,13 @@ class MotionSchemaTest {
     }
 
     @Test
-    fun reduceMotionMakesTheRoomCrawlInsteadOfStoppingIt() {
+    fun reduceMotionParksTheRoomAndRetainsItsPalette() {
         val reduced = resolveMotion(MotionPreferences(), MotionTier.STANDARD, systemReduced = true)
-        // The field keeps moving: a frozen mid-drift field reads as a rendering bug.
-        assertTrue(reduced.fieldSpeedFactor > 0f, "the field must still move under reduce-motion")
-        assertTrue(reduced.fieldSpeedFactor < 1f, "and it must be much slower")
-        // The slow layers stretch rather than stop.
-        assertTrue(reduced[MotionKey.AmbientSwing].durationMs > motionProfile(MotionKey.AmbientSwing).durationMs)
+        assertEquals(0f, reduced.fieldSpeedFactor)
+        assertEquals(0f, reduced[MotionKey.AmbientSwing].intensity)
+        assertTrue(reduced.fieldIntensityFactor > 0f, "the still background must retain its colors")
+        val explicit = resolveMotion(MotionPreferences(reduceMotion = ReduceMotionMode.REDUCED), MotionTier.STANDARD, false)
+        assertEquals(0f, explicit.fieldSpeedFactor)
     }
 
     @Test
@@ -408,7 +407,8 @@ class MotionSchemaTest {
                                 resolved[MotionKey.CoverMorph].durationMs <= 600L,
                                 "the morph exceeded its ceiling under $preset/$tier/lever=$lever",
                             )
-                            assertTrue(resolved.fieldSpeedFactor > 0f, "the field stopped under $preset/$mode")
+                            if (resolved.reduced) assertEquals(0f, resolved.fieldSpeedFactor)
+                            else assertTrue(resolved.fieldSpeedFactor > 0f, "full motion stopped under $preset/$mode")
                             assertTrue(resolved.fieldIntensityFactor >= 0f, "the field went negative")
                         }
                     }

@@ -49,7 +49,7 @@ internal fun ReaderTypefacePicker(
     var expanded by remember { mutableStateOf(false) }
     val colors = FolioTheme.colors
     val accent = rememberLegibleAccent(colors.primary)
-    val motion = rememberMotionEnabled()
+    val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     val fade = rememberMotionAnimation<Float>(MotionKey.OverlayEnter)
     val size = rememberMotionAnimation<IntSize>(MotionKey.SheetEnter)
     val target = if (expanded) 180f else 0f

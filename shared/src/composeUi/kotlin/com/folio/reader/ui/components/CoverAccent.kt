@@ -145,6 +145,12 @@ data class CoverLight(
     val centerY: Float,
     /** What share of the sampled pixels carried real light. 0 means a flat cover. */
     val emission: Float,
+    val topLeft: Color = highlight,
+    val topRight: Color = highlight,
+    val bottomRight: Color = highlight,
+    val bottomLeft: Color = highlight,
+    /** Local luminance variation, measured once from the decoded sample grid. */
+    val detail: Float = 0f,
 )
 
 /**
@@ -181,11 +187,35 @@ internal fun sampleCoverLight(argbPixels: IntArray, gridWidth: Int, gridHeight: 
         if (v > 0.6f) lit++
     }
     if (weight <= 0.0) return null
+    val quadrants = Array(4) { DoubleArray(4) }
+    var sumL = 0.0
+    var sumL2 = 0.0
+    for ((index, pixel) in argbPixels.withIndex()) {
+        val x = index % gridWidth
+        val y = index / gridWidth
+        val quadrant = if (y < gridHeight / 2f) { if (x < gridWidth / 2f) 0 else 1 }
+            else { if (x < gridWidth / 2f) 3 else 2 }
+        val r = (pixel shr 16 and 255) / 255.0
+        val g = (pixel shr 8 and 255) / 255.0
+        val b = (pixel and 255) / 255.0
+        val alpha = (pixel ushr 24 and 255) / 255.0
+        quadrants[quadrant][0] += r * alpha; quadrants[quadrant][1] += g * alpha
+        quadrants[quadrant][2] += b * alpha; quadrants[quadrant][3] += alpha
+        val l = .2126 * r + .7152 * g + .0722 * b
+        sumL += l; sumL2 += l * l
+    }
+    fun corner(index: Int): Color {
+        val q = quadrants[index]
+        return if (q[3] > 0.0) Color((q[0]/q[3]).toFloat(), (q[1]/q[3]).toFloat(), (q[2]/q[3]).toFloat())
+            else Color((sumR/weight).toFloat(), (sumG/weight).toFloat(), (sumB/weight).toFloat())
+    }
     return CoverLight(
         highlight = Color((sumR / weight).toFloat(), (sumG / weight).toFloat(), (sumB / weight).toFloat()),
         centerX = (sumX / weight).toFloat().coerceIn(0f, 1f),
         centerY = (sumY / weight).toFloat().coerceIn(0f, 1f),
         emission = (lit.toFloat() / argbPixels.size).coerceIn(0f, 1f),
+        topLeft = corner(0), topRight = corner(1), bottomRight = corner(2), bottomLeft = corner(3),
+        detail = (kotlin.math.sqrt((sumL2 / argbPixels.size - (sumL / argbPixels.size).let { it * it }).coerceAtLeast(0.0)) * 2.8).toFloat().coerceIn(0f, 1f),
     )
 }
 
@@ -338,6 +368,10 @@ fun rememberCoverAccent(coverPath: String?, fallback: Color): Color {
 internal fun sampleFromBitmap(bitmap: ImageBitmap): Color? {
     val grid = coverGridOf(bitmap) ?: return null
     return sampleCoverAccent(grid.pixels)
+}
+
+internal fun sampleLightFromBitmap(bitmap: ImageBitmap): CoverLight? = coverGridOf(bitmap)?.let {
+    sampleCoverLight(it.pixels, it.width, it.height)
 }
 
 /** The sampled grid plus its own dimensions, so a position can be recovered from an index. */

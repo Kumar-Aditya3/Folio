@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -272,9 +275,8 @@ fun AnnotationsSidebar(
 ) {
     val experience = com.folio.reader.experience.LocalReaderExperience.current
     var noteDraftFor by remember { mutableStateOf<String?>(null) }
-    var noteContent by remember { mutableStateOf("") }
-    // A dismissed (not cancelled) dialog keeps its unsaved draft for this highlight.
-    var draftKeptFor by remember { mutableStateOf<String?>(null) }
+    var noteContent by rememberSaveable { mutableStateOf("") }
+    var drafts by rememberSaveable { mutableStateOf(hashMapOf<String, String>()) }
     val noteById = notes.filter { !it.isDeleted }.associateBy { it.id }
     // Notes no highlight owns — everything made before notes lived on highlights.
     val orphanNotes = notes.filter { n -> !n.isDeleted && highlights.none { it.noteId == n.id } }
@@ -329,18 +331,18 @@ fun AnnotationsSidebar(
                     val linked = highlight.noteId?.let { noteById[it] }
                     AnnotationRow(
                         title = highlight.selectedText.ifBlank { "Saved passage" },
-                        subtitle = chapterLabel(highlight.spineIndex, highlight.chapterId),
+                        subtitle = "",
                         accentColor = Color(highlight.effectiveColor),
                         note = linked?.content,
                         onNote = {
-                            if (draftKeptFor != highlight.id) noteContent = linked?.content ?: ""
-                            draftKeptFor = null
+                            noteContent = drafts[highlight.id] ?: linked?.content.orEmpty()
                             noteDraftFor = highlight.id
                         },
                         onClick = { onJump("hl", highlight.id) },
                         onDelete = { onRemoveHighlight(highlight.id); experience?.environment?.perform { repository.removeSource(highlight.id) } },
                         onExport = experience?.let { { it.export(highlight.id) } },
                         onReview = experience?.let { { it.review(highlight.id) } },
+                        hasDraft = highlight.id in drafts,
                         // §17: the passage in the note composer is the same text as
                         // this row, so the composer's passage lifts out of the row it
                         // was opened from. Both sides are Compose — the highlight in
@@ -382,15 +384,15 @@ fun AnnotationsSidebar(
         NoteComposerDialog(
             passage = passage,
             noteContent = noteContent,
-            onNoteChange = { noteContent = it },
+            onNoteChange = { noteContent = it; drafts = HashMap(drafts).apply { put(highlightId, it) } },
             onSave = {
                 onSetHighlightNote(highlightId, noteContent.trim())
                 noteContent = ""
-                draftKeptFor = null
+                drafts = HashMap(drafts).apply { remove(highlightId) }
                 noteDraftFor = null
             },
-            onDismiss = { draftKeptFor = noteDraftFor; noteDraftFor = null },
-            onCancel = { noteContent = ""; draftKeptFor = null; noteDraftFor = null },
+            onDismiss = { noteDraftFor = null },
+            onCancel = { noteContent = ""; drafts = HashMap(drafts).apply { remove(highlightId) }; noteDraftFor = null },
             // Same key its row published, so the passage shown here is the one
             // that was tapped.
             morphKey = FolioSharedKeys.highlightToNote(highlightId),
@@ -436,6 +438,7 @@ private fun AnnotationRow(
     onDelete: () -> Unit,
     onExport: (() -> Unit)? = null,
     onReview: (() -> Unit)? = null,
+    hasDraft: Boolean = false,
     /**
      * §17 shared-element key, paired with the same key on the page this row
      * points at. Null for rows with no in-page counterpart (orphan notes), which
@@ -445,30 +448,49 @@ private fun AnnotationRow(
     morphKey: Any? = null,
 ) {
     val accent = FolioTheme.colors.accentAnnotation
+    var more by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()
         .then(if (morphKey != null) Modifier.sharedTextOrNoop(morphKey) else Modifier)
         .clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ReaderLocationLabel(subtitle)
+        if (subtitle.isNotBlank()) ReaderLocationLabel(subtitle)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
             if (accentColor != null) Box(Modifier.width(2.dp).height(42.dp).background(accentColor))
             else if (leadingIcon != null) Icon(leadingIcon, null, Modifier.size(18.dp), accent)
             Text(title, style = FolioTheme.typography.bodyLarge, color = FolioTheme.colors.onSurface,
                 maxLines = 5, overflow = TextOverflow.Ellipsis)
         }
-        if (!note.isNullOrBlank()) Text(note, style = FolioTheme.typography.bodyMedium,
-            color = FolioTheme.colors.onSurfaceVariant, maxLines = 5, overflow = TextOverflow.Ellipsis)
+        if (!note.isNullOrBlank()) Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ReaderLocationLabel("YOUR NOTE")
+            Text(note, style = FolioTheme.typography.bodyLarge,
+                color = FolioTheme.colors.onSurface, maxLines = 5, overflow = TextOverflow.Ellipsis)
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (onNote != null) TextButton(onClick = onNote) {
-                Text(if (note.isNullOrBlank()) "Add note" else "Edit note", color = accent)
+                Text(if (hasDraft) "Resume draft" else if (note.isNullOrBlank()) "Add note" else "Edit note", color = accent)
             }
-            if (onExport != null) TextButton(onClick = onExport) { Text("Export") }
-            if (onReview != null) TextButton(onClick = onReview) { Text("Review later") }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, "Delete saved passage", Modifier.size(16.dp), FolioTheme.colors.onSurfaceVariant)
+            Box {
+                IconButton(onClick = { more = true }) {
+                    Icon(Icons.Filled.MoreHoriz, "Saved item actions", Modifier.size(20.dp), FolioTheme.colors.onSurfaceVariant)
+                }
+                com.folio.reader.ui.components.FolioMenu(more, { more = false }, readerMaterial = true) {
+                    if (onExport != null) DropdownMenuItem(text = { Text("Export") }, onClick = { more = false; onExport() })
+                    if (onReview != null) DropdownMenuItem(text = { Text("Review later") }, onClick = { more = false; onReview() })
+                    DropdownMenuItem(text = { Text("Delete saved item") }, onClick = { more = false; confirmDelete = true })
+                }
             }
         }
         HorizontalDivider(color = FolioTheme.colors.outlineVariant)
+    }
+    if (confirmDelete) com.folio.reader.ui.components.FolioDialog(true, { confirmDelete = false },
+        title = "Delete saved item?", readerMaterial = true,
+        fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha)) {
+        Text(title, style = FolioTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { confirmDelete = false }) { Text("Keep") }
+            TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") }
+        }
     }
 }

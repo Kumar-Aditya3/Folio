@@ -14,6 +14,7 @@ import com.folio.reader.settings.ReaderSettings
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.Instant
@@ -25,6 +26,40 @@ import kotlin.test.assertTrue
 
 class DocumentLibraryViewModelTest {
     private val imported = Instant.parse("2026-01-01T00:00:00Z")
+
+    @Test
+    fun documentInformationFormatsByteUnitsWithoutInflatingSize() {
+        assertEquals("0 B", formatDocumentBytes(-1))
+        assertEquals("512 B", formatDocumentBytes(512))
+        assertEquals("1.0 KB", formatDocumentBytes(1024))
+        assertEquals("1.0 MB", formatDocumentBytes(1024L * 1024))
+        assertEquals("1.0 GB", formatDocumentBytes(1024L * 1024 * 1024))
+    }
+
+    @Test
+    fun retryResubscribesAfterADocumentLoadFailure() = runBlocking {
+        withFixture { documents, categories, settings ->
+            categories.ensureSeeded()
+            val document = document("Notes", "notes.pdf", DocumentFormat.PDF)
+            documents.upsertDocument(document)
+            val first = java.util.concurrent.atomic.AtomicBoolean(true)
+            val failingOnce = object : com.folio.reader.database.DocumentRepository by documents {
+                override fun observeDocuments() = kotlinx.coroutines.flow.flow {
+                    if (first.getAndSet(false)) error("Temporary document failure")
+                    emitAll(documents.observeDocuments())
+                }
+            }
+            val viewModel = DocumentLibraryViewModel(failingOnce, categories, settings, fileExists = { true })
+            try {
+                await { viewModel.state.value.errorMessage == "Temporary document failure" }
+                viewModel.retry()
+                await { viewModel.state.value.items.any { it.document.id == document.id } }
+                assertNull(viewModel.state.value.errorMessage)
+            } finally {
+                viewModel.close()
+            }
+        }
+    }
 
     @Test
     fun persistedLibraryModesRemainCompatible() {

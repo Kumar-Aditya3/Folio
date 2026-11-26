@@ -62,6 +62,7 @@ class IncomingContentCoordinator(
     }
 
     private fun mapFailure(error: Throwable): IncomingContentResult = when (error) {
+        is kotlinx.coroutines.CancellationException -> throw error
         is UnsupportedContent -> IncomingContentResult.Unsupported(error.message ?: "Unsupported content")
         is UnsafeContent, is SecurityException -> IncomingContentResult.Unsafe(error.message ?: "Unsafe content")
         is EncryptedContent -> IncomingContentResult.Encrypted(error.message ?: "Encrypted content")

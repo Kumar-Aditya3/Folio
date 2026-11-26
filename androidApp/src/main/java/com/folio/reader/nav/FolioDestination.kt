@@ -73,6 +73,15 @@ object FolioDestination {
     fun reader(target: com.folio.reader.model.ReaderPassageTarget): String =
         reader(target.bookId, target.spineIndex, highlightId = target.highlightId, locator = target.locator)
 
+    fun reader(hit: com.folio.reader.ui.search.BookHit): String = reader(
+        bookId = hit.book.id,
+        spine = hit.spineIndex.takeIf { it >= 0 },
+        fractionMille = hit.startFraction.takeIf { it.isFinite() && it in 0f..1f }
+            ?.let { (it * 1000).toInt() },
+        highlightId = hit.highlightId,
+        locator = hit.locator,
+    )
+
     fun documentReader(documentId: String): String =
         "document/${enc(documentId)}"
 

@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.folio.reader.model.Book
+import com.folio.reader.ml.SearchMode
 import com.folio.reader.ui.components.EmptyState
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
@@ -57,13 +58,26 @@ private val searchRowColors: androidx.compose.material3.ListItemColors
  * Renders FTS5 snippets: `<<term>>` becomes bold + accent instead of raw markers.
  */
 @Composable
-internal fun SnippetText(text: String, maxLines: Int) {
+internal fun SnippetText(text: String, maxLines: Int, query: String = "") {
     // §12.3: a matched search term is a highlight on the text, so it borrows the
     // annotation/highlight hue rather than the app-wide primary.
     val highlight = FolioTheme.colors.accentAnnotation
-    val annotated = remember(text, highlight) {
+    val annotated = remember(text, highlight, query) {
         buildAnnotatedString {
             var i = 0
+            if (!text.contains("<<") && query.isNotBlank()) {
+                val term = query.trim()
+                while (i < text.length) {
+                    val match = text.indexOf(term, i, ignoreCase = true)
+                    if (match < 0) { append(text.substring(i)); break }
+                    append(text.substring(i, match))
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = highlight)) {
+                        append(text.substring(match, match + term.length))
+                    }
+                    i = match + term.length
+                }
+                return@buildAnnotatedString
+            }
             while (i < text.length) {
                 val open = text.indexOf("<<", i)
                 if (open < 0) { append(text.substring(i)); break }
@@ -106,15 +120,7 @@ fun BookSearchResultsList(
     onOpenHit: (BookHit) -> Unit,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
-    /**
-     * The semantic path answered and nothing cleared the relevance floor.
-     *
-     * Suppresses this list's own "No matches for …" line, which would be the wrong sentence:
-     * the reader chose a meaning-based mode, the library may well contain the words, and the
-     * search screen already shows the explanation above the list. Two messages saying
-     * different things about one empty result is worse than one, and the more specific one
-     * wins.
-     */
+    /** The semantic path answered but nothing cleared the relevance floor. */
     noStrongMatch: Boolean = false,
     /**
      * A search is in flight (debouncing, embedding, scanning, or fanning out over books).
@@ -125,8 +131,17 @@ fun BookSearchResultsList(
      * empty state is only honest once the work has finished and the results are still empty.
      */
     searching: Boolean = false,
+    semanticUnavailable: Boolean = false,
+    failure: String? = null,
+    resultQuery: String = query,
+    resultScope: SearchScope = scope,
+    resultMode: SearchMode = SearchMode.FULL_TEXT,
+    expandedKeyState: MutableState<String?>? = null,
 ) {
-    var expandedKey by rememberSaveable(query, scope) { mutableStateOf<String?>(null) }
+    val localExpandedKey = rememberSaveable(resultQuery, resultScope) { mutableStateOf<String?>(null) }
+    var expandedKey by (expandedKeyState ?: localExpandedKey)
+    val hasResults = titleMatches.isNotEmpty() || results.isNotEmpty() || annotationResults.isNotEmpty()
+    val pending = searching || (query.isNotBlank() && (resultQuery != query || resultScope != scope))
     LazyColumn(
         state = listState,
         modifier = modifier,
@@ -135,6 +150,24 @@ fun BookSearchResultsList(
             bottom = LocalFolioBarInset.current,
         ),
     ) {
+        if (pending) {
+            item(key = "search:working") {
+                Text(
+                    if (hasResults) "Showing ${resultScope.label.lowercase()} for \"$resultQuery\". " +
+                        "Updating results..."
+                    else "Searching ${scope.label.lowercase()}...",
+                    Modifier.padding(horizontal = FolioTokens.gutter, vertical = 12.dp),
+                    style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
+                )
+            }
+        }
+        if (!pending && semanticUnavailable) {
+            item(key = "search:unavailable") {
+                Text("Meaning search is unavailable. Showing Words results. Check the model and index in Settings.",
+                    Modifier.padding(horizontal = FolioTokens.gutter, vertical = 12.dp),
+                    style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+            }
+        }
         // Sections follow the scope chips' own order — Titles, Content, Highlights, Notes,
         // Bookmarks — so the list reads top-to-bottom in the same sequence as the row of
         // chips above it, and the first section under the field is the scope the reader is
@@ -169,17 +202,17 @@ fun BookSearchResultsList(
                 SearchScope.CONTENT -> if (results.isNotEmpty()) {
                     item(key = "head:content") {
                         Text(
-                            "Inside books",
+                            "Book passages",
                             style = FolioTheme.typography.titleSmall,
                             color = FolioTheme.colors.secondary,
                             modifier = Modifier.padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space3)
                         )
                     }
-                    items(results, key = { "hit:${it.book.id}:${it.spineIndex}:${it.context.hashCode()}" }) { hit ->
-                        val key = "hit:${hit.book.id}:${hit.spineIndex}:${hit.context.hashCode()}"
+                    items(results, key = { "hit:${it.book.id}:${it.chapterId ?: it.spineIndex}:${it.sourceId.orEmpty()}" }) { hit ->
+                        val key = "hit:${hit.book.id}:${hit.chapterId ?: hit.spineIndex}:${hit.sourceId.orEmpty()}"
                         SearchPassage(hit.book, hit.chapterTitle, hit.context, expandedKey == key,
                             onExpand = { expandedKey = if (expandedKey == key) null else key },
-                            onOpen = { onOpenHit(hit) })
+                            onOpen = { onOpenHit(hit) }, actionLabel = hit.actionLabel, query = resultQuery)
 
                     }
                 }
@@ -199,33 +232,45 @@ fun BookSearchResultsList(
                         }
                         items(
                             sectionHits,
-                            key = { "${it.scope}:${it.book.id}:${it.title.hashCode()}:${it.snippet.hashCode()}" }
+                            key = { "${it.scope}:${it.book.id}:${it.sourceId ?: "${it.spineIndex}:${it.snippet.hashCode()}"}" }
                         ) { hit ->
-                            val key = "${hit.scope}:${hit.book.id}:${hit.title.hashCode()}:${hit.snippet.hashCode()}"
-                            SearchPassage(hit.book, "${hit.scope.label} · ${hit.title}", hit.snippet, expandedKey == key,
+                            val key = "${hit.scope}:${hit.book.id}:${hit.sourceId ?: "${hit.spineIndex}:${hit.snippet.hashCode()}"}"
+                            val target = hit.asBookHit()
+                            SearchPassage(hit.book, "${hit.title} - ${hit.spineIndex?.let { "Chapter ${it + 1}" } ?: "Whole-book note"}", hit.snippet, expandedKey == key,
                                 onExpand = { expandedKey = if (expandedKey == key) null else key },
-                                onOpen = { onOpenHit(BookHit(hit.book, hit.spineIndex ?: -1, hit.scope.label, hit.snippet)) })
+                                onOpen = { onOpenHit(target) }, actionLabel = target.actionLabel, query = resultQuery)
 
                         }
                     }
                 }
             }
         }
-        if (query.isNotBlank() && !noStrongMatch && !searching &&
-            titleMatches.isEmpty() && results.isEmpty() && annotationResults.isEmpty()
-        ) {
+        val message = bookSearchEmptyMessage(query, scope, pending, hasResults, noStrongMatch, failure, resultMode)
+        if (message != null) {
             item(key = "head:empty") {
                 EmptyState(
                     icon = Icons.Filled.Search,
-                    headline = "No matches for \"$query\"",
-                    body = "Nothing in ${scope.label} matches your search — " +
-                        "try another word, or a different scope.",
+                    headline = message.first,
+                    body = message.second,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
         item(key = "tail") { Spacer(Modifier.height(24.dp)) }
     }
+}
+
+internal fun bookSearchEmptyMessage(
+    query: String, scope: SearchScope, searching: Boolean, hasResults: Boolean,
+    noStrongMatch: Boolean, failure: String?, mode: SearchMode,
+): Pair<String, String>? = when {
+    searching || hasResults -> null
+    query.isBlank() -> "Search ${scope.label.lowercase()}" to
+        "Type to search this scope. Book passages, saved highlights, notes and bookmarks have separate scopes."
+    failure != null -> "Search could not finish" to failure
+    noStrongMatch -> (if (mode == SearchMode.HYBRID) "No word or close meaning matches" else "No close meaning matches") to
+        "Try a different phrase, or choose Words to look for word prefixes."
+    else -> "No word matches for \"$query\"" to "Nothing in ${scope.label.lowercase()} matches. Try another word or scope."
 }
 
 @Composable
@@ -246,9 +291,9 @@ private fun SearchSourceRow(book: Book, onClick: () -> Unit) {
 
 @Composable
 internal fun SearchPassage(book: Book, chapter: String, snippet: String, expanded: Boolean,
-    onExpand: () -> Unit, onOpen: () -> Unit) {
+    onExpand: () -> Unit, onOpen: () -> Unit, actionLabel: String = "Open chapter", query: String = "") {
     val accent = FolioTheme.colors.accentAnnotation
-    FolioPaperSheet(Modifier.padding(horizontal = FolioTokens.gutter, vertical = 6.dp), accent, layered = true) {
+    FolioPaperSheet(Modifier.padding(horizontal = FolioTokens.gutter, vertical = 6.dp), accent, layered = false) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onExpand),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FolioCoverPlate(book.coverPath, book.title, book.displayAuthor, width = 32.dp, small = true, suppressFallbackText = true)
@@ -261,14 +306,13 @@ internal fun SearchPassage(book: Book, chapter: String, snippet: String, expande
         }
         Box(Modifier.fillMaxWidth().clickable(onClick = onExpand)
             .semantics { stateDescription = if (expanded) "Expanded passage" else "Collapsed passage" }) {
-            SnippetText(snippet, maxLines = if (expanded) Int.MAX_VALUE else 3)
+            SnippetText(snippet, maxLines = if (expanded) Int.MAX_VALUE else 3, query = query)
         }
-        TextButton(onClick = onExpand) { Text(if (expanded) "Show less" else "Read more") }
-        AnimatedVisibility(expanded) {
-            FolioArtworkScene(FolioArtwork("book:${book.id}", book.coverPath), Modifier.fillMaxWidth()) {
-                FolioActionDock("Open passage", chapter, onOpen, accent = accent,
-                    accessibilityLabel = "Open passage in ${book.title}")
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = onExpand) { Text(if (expanded) "Less preview" else "Preview") }
+            TextButton(onClick = onOpen, modifier = Modifier.semantics {
+                contentDescription = "$actionLabel in ${book.title}"
+            }) { Text(actionLabel) }
         }
     }
 }

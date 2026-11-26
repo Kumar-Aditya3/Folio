@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -61,6 +62,7 @@ internal fun AnimatedReaderSelectionTools(
 
 /** Selection owns a small contextual strip; it never summons all navigation chrome. */
 @Suppress("DEPRECATION")
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderSelectionBar(
     text: String,
@@ -75,20 +77,21 @@ internal fun ReaderSelectionBar(
     val haptics = rememberFolioHaptics()
     var more by remember { mutableStateOf(false) }
     ReaderChromeGroup(verticalInset = 0.dp) {
-        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.widthIn(max = 360.dp).padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.Center) {
             TextButton(onClick = { haptics.play(FolioHaptic.Confirm); onHighlight() }) {
-                Text("Keep", color = FolioTheme.colors.onSurface)
+                Text("Keep passage", color = FolioTheme.colors.onSurface)
             }
-            if (onNote != null) IconButton(onClick = onNote) {
-                Icon(Icons.Filled.EditNote, "Add note to selection", Modifier.size(20.dp), FolioTheme.colors.onSurface)
+            if (onNote != null) TextButton(onClick = onNote) {
+                Text("Note", color = FolioTheme.colors.onSurface)
             }
-            if (onExport != null) TextButton(onClick = onExport) {
-                Text("Export", color = FolioTheme.colors.onSurface)
+            TextButton(onClick = { clipboard.setText(AnnotatedString(text)); onDismiss() }) {
+                Text("Copy", color = FolioTheme.colors.onSurface)
             }
             Box {
                 IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreHoriz, "More selection actions", Modifier.size(19.dp), FolioTheme.colors.onSurface) }
                 com.folio.reader.ui.components.FolioMenu(more, { more = false }, readerMaterial = true) {
-                    androidx.compose.material3.DropdownMenuItem(text = { Text("Copy") }, onClick = { more = false; clipboard.setText(AnnotatedString(text)); onDismiss() })
+                    if (onExport != null) androidx.compose.material3.DropdownMenuItem(text = { Text("Export") }, onClick = { more = false; onExport() })
                     if (onEchoes != null) androidx.compose.material3.DropdownMenuItem(text = { Text("Find echoes") }, onClick = { more = false; onEchoes() })
                     if (onListen != null) androidx.compose.material3.DropdownMenuItem(text = { Text("Listen from here") }, onClick = { more = false; onListen() })
                     androidx.compose.material3.DropdownMenuItem(text = { Text("Dismiss selection") }, onClick = { more = false; onDismiss() })
@@ -100,17 +103,31 @@ internal fun ReaderSelectionBar(
 
 @Composable
 internal fun ReaderNavigationPreview(title: String, detail: String, modifier: Modifier = Modifier,
-    passage: String? = null, loading: Boolean = false) {
-    Column(modifier.widthIn(max = 320.dp).readerIsland(FolioSoftShape(16.dp)).padding(16.dp),
+    passage: String? = null, loading: Boolean = false, fraction: Float? = null) {
+    val studio = LocalMaterialPreferences.current.enabled
+    val motion = studio && rememberMotionEnabled() && !LocalMotion.current.reduced
+    val largeType = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f
+    Column(modifier.widthIn(max = 320.dp)
+        .then(if (studio) Modifier.fillMaxWidth() else Modifier)
+        .readerIsland(FolioSoftShape(if (studio) 24.dp else 16.dp))
+        .then(if (motion) Modifier.animateContentSize(androidx.compose.animation.core.tween(materialDuration(180, MotionChannel.SHEET))) else Modifier).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (studio) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Search, null, Modifier.size(18.dp), FolioTheme.colors.onSurfaceVariant)
+            Text("Chapter lens", style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+        }
         ReaderLocationLabel(detail)
         Text(title, style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface,
-            maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            maxLines = if (studio) 2 else 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         if (!passage.isNullOrBlank()) Text(passage, style = FolioTheme.typography.bodyMedium,
-            color = FolioTheme.colors.onSurface, maxLines = 4,
+            color = FolioTheme.colors.onSurface, maxLines = if (studio && largeType) 2 else 4,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         else if (loading) Text("Loading passage...", style = FolioTheme.typography.labelSmall,
             color = FolioTheme.colors.onSurfaceVariant)
+        if (studio && fraction != null) androidx.compose.material3.LinearProgressIndicator(
+            progress = { fraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(3.dp),
+            color = FolioTheme.colors.accentProgress, trackColor = FolioTheme.elements.inset)
         Text("Release to go there", style = FolioTheme.typography.labelSmall,
             color = FolioTheme.colors.onSurfaceVariant)
     }

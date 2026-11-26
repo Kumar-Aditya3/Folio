@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalSharedTransitionApi::class)
+@file:OptIn(ExperimentalSharedTransitionApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.folio.reader.ui.reader
 
@@ -6,6 +6,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -55,32 +56,32 @@ internal fun NoteComposerDialog(
     anchor: Rect? = null,
     autoFocus: Boolean = false,
 ) {
-    // §16 issue 3: the app's own in-window pane, not Material's `AlertDialog`. An `AlertDialog`
-    // is a separate window, so it paints `colorScheme.surfaceContainerHigh` with no backdrop to
-    // sample — an opaque slab laid over the page the note is *about*, which is the worst possible
-    // surface for it. See FolioDialog / FolioOverlayHost. The pane is glass over the page and the
-    // host supplies the scrim, back handling and the keyboard inset.
+    // The shared host owns focus, one-level dismissal and keyboard clearance.
     FolioDialog(
         expanded = true,
         onDismissRequest = onDismiss,
         title = "Note",
         // This editor belongs to the reader and follows its controls preference.
-        fillAlpha = FolioTheme.readerPanelVeilAlpha,
+        fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
         readerMaterial = true,
         anchor = anchor,
     ) {
-        ReaderNoteEditor(passage, noteContent, onNoteChange, onSave, onCancel, morphKey = morphKey, autoFocus = autoFocus)
+        ReaderNoteEditor(passage, noteContent, onNoteChange, onSave, onCancel, morphKey = morphKey,
+            autoFocus = autoFocus, onRetain = onDismiss)
     }
 }
 
 @Composable
 internal fun ReaderNoteEditor(passage: String, noteContent: String, onNoteChange: (String) -> Unit,
-    onSave: () -> Unit, onCancel: () -> Unit, morphKey: Any? = null, embedded: Boolean = false, autoFocus: Boolean = false) {
+    onSave: () -> Unit, onCancel: () -> Unit, morphKey: Any? = null, embedded: Boolean = false,
+    autoFocus: Boolean = false, onRetain: (() -> Unit)? = null) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(autoFocus) { if (autoFocus) focus.requestFocus() }
-    Column(if (embedded) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp) else Modifier.fillMaxWidth()) {
+    Column(if (embedded) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)
+        .padding(bottom = readerImeBottomPadding()) else Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (passage.isNotBlank()) {
+                ReaderLocationLabel("SOURCE PASSAGE")
                 Text(
                     text = "“${passage.take(200)}”",
                     style = FolioTheme.typography.quote.copy(fontSize = 14.sp, lineHeight = 20.sp),
@@ -101,18 +102,17 @@ internal fun ReaderNoteEditor(passage: String, noteContent: String, onNoteChange
                 modifier = Modifier.fillMaxWidth().focusRequester(focus)
             )
         }
-        // The confirm/dismiss slots an `AlertDialog` supplied, as the pane's own last row: the
-        // cancel path stays distinct from the dismiss path, so a scrim tap or a back gesture
-        // still keeps the unsaved draft and only "Cancel" discards it.
-        Row(
+        if (onRetain != null) Text("Closing keeps this draft while you stay in the reader.",
+            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
+            modifier = Modifier.padding(top = 12.dp))
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 16.dp),
             horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onCancel) { Text("Cancel") }
-            Spacer(Modifier.width(8.dp))
+            TextButton(onClick = onCancel) { Text("Discard draft") }
+            if (onRetain != null) TextButton(onClick = onRetain) { Text("Keep draft") }
             TextButton(
                 onClick = onSave,
                 enabled = noteContent.isNotBlank()

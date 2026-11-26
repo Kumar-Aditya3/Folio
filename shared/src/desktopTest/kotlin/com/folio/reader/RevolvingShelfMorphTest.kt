@@ -8,6 +8,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -85,6 +86,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -107,18 +109,46 @@ class RevolvingShelfMorphTest {
         }
     }
 
-    @Test fun reducedShelfMotionKeepsTheMorphLandingOnTheSamePhysicalCard() = onUi {
+    @Test fun reducedMotionDoesNotAttachCoverFlightsButKeepsTheRestingCard() = onUi {
         for ((width, count, selected) in listOf(Triple(320, 2, 1), Triple(393, 3, 2))) {
             for (direction in LayoutDirection.entries) {
-                // Desktop rememberMotionEnabled() is always true. LocalMotion.REDUCED exercises
-                // the real shelf's zero-duration/no-rotation branch, not Android's animator gate.
                 val run = capture(Case(width, count, selected, direction, reduced = true))
-                assertHarness(run)
-                assertLanding(run)
-                assertContinuous(run)
-                report(run)
+                assertTrue(run.targets.isEmpty(), "Reduced motion must not attach a shared cover")
+                assertTrue(run.initialBounds.isEmpty())
+                assertFalse(run.frames.any { it.matched || it.shared.isNotEmpty() })
+                assertEquals(run.card.bounds.center.x, run.frames.last().plate.center.x, 2f)
+                assertEquals(run.card.bounds.center.y, run.frames.last().plate.center.y, 2f)
             }
         }
+    }
+
+    @Test fun coverFlightsUseResolvedTempoAndDeviceCeilings() = onUi {
+        for (tabMorph in listOf(false, true)) for (tier in MotionTier.entries) {
+            val case = Case(393, 3, 1, LayoutDirection.Ltr, tempo = .5f, tier = tier, tabMorph = tabMorph)
+            val run = capture(case)
+            val key = if (tabMorph) MotionKey.TabDissolve else MotionKey.CoverMorph
+            val expected = resolveMotion(MotionPreferences(coverMorph = case.tempo,
+                reduceMotion = ReduceMotionMode.FULL), tier, false)[key].durationMs.toInt()
+            assertTrue(run.durations.isNotEmpty(), "No actual cover bounds spec was observed")
+            assertTrue(run.durations.all { it == expected }, "Cover flight ignored the resolved $key: ${run.durations}")
+            if (!tabMorph && tier == MotionTier.CONSTRAINED) assertTrue(expected <= 380)
+            assertHarness(run)
+            assertLanding(run)
+        }
+    }
+
+    @Test fun aLiveTabFlightKeepsShelfInputFromMovingItsLandingTarget() = onUi {
+        val fixture = Fixture(Case(393, 3, 1, LayoutDirection.Ltr), false)
+        try {
+            repeat(4) { fixture.render(measure = false) }
+            fixture.home.value = true
+            repeat(6) { fixture.render() }
+            assertTrue(fixture.render().active)
+            val covers = fixture.nodes().filter { it.config.getOrNull(SemanticsProperties.Selected) != null }
+            assertEquals(3, covers.size)
+            assertTrue(covers.all { it.config.contains(SemanticsProperties.Disabled) })
+            assertEquals(1, fixture.controller.settledIndex)
+        } finally { fixture.close() }
     }
 
     @Test fun centeredSlotWithParentTranslationIsRejectedByTheSameRasterOracle() = onUi {
@@ -142,13 +172,17 @@ class RevolvingShelfMorphTest {
         val selected: Int,
         val direction: LayoutDirection,
         val reduced: Boolean = false,
+        val tempo: Float? = null,
+        val tier: MotionTier = MotionTier.STANDARD,
+        val tabMorph: Boolean = true,
     )
 
     private data class Frame(val time: Long, val plate: Rect, val pixels: Int,
         val shared: List<Rect>, val active: Boolean, val matched: Boolean)
     private data class Card(val bounds: Rect, val size: IntSize)
     private data class Run(val case: Case, val source: Rect, val stage: Rect, val card: Card,
-        val frames: List<Frame>, val targets: List<Rect>, val initialBounds: List<Rect>, val control: Boolean)
+        val frames: List<Frame>, val targets: List<Rect>, val initialBounds: List<Rect>, val control: Boolean,
+        val durations: List<Int>)
 
     private fun capture(case: Case, centeredSlotControl: Boolean = false): Run {
         val fixture = Fixture(case, centeredSlotControl)
@@ -166,7 +200,7 @@ class RevolvingShelfMorphTest {
             }
             val front = nodes.single {
                 it.config.getOrNull(SemanticsProperties.Selected) == true &&
-                    "Open details for ${fixture.items[case.selected].title}" in
+                    "Continue reading ${fixture.items[case.selected].title}" in
                     it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
             }
             assertEquals("${case.selected + 1} of ${case.count}",
@@ -175,12 +209,13 @@ class RevolvingShelfMorphTest {
             if (!centeredSlotControl) {
                 assertEquals(case.count, nodes.count {
                     it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { description ->
-                        description.startsWith("Open details for ") || description.startsWith("Bring Folio morph ")
+                        description.startsWith("Continue reading ") || description.startsWith("Bring Folio morph ")
                     }
                 }, "The actual shelf must contain all covers: $case")
             }
             return Run(case, source, stage.boundsInRoot, Card(front.boundsInRoot, front.size), samples,
-                fixture.probe.targets.toList(), fixture.probe.initialBounds.toList(), centeredSlotControl)
+                fixture.probe.targets.toList(), fixture.probe.initialBounds.toList(), centeredSlotControl,
+                fixture.probe.durations.toList())
         } finally { fixture.close() }
     }
 
@@ -292,6 +327,7 @@ class RevolvingShelfMorphTest {
         val states = mutableSetOf<SharedTransitionScope.SharedContentState>()
         val targets = mutableListOf<Rect>()
         val initialBounds = mutableListOf<Rect>()
+        val durations = mutableListOf<Int>()
         val frameBounds = mutableMapOf<SharedTransitionScope.SharedContentState, Rect>()
     }
 
@@ -316,7 +352,9 @@ class RevolvingShelfMorphTest {
                 BoundsTransform { initial, target ->
                     probe.initialBounds += initial
                     probe.targets += target
-                    boundsTransform.createAnimationSpec(initial, target)
+                    boundsTransform.createAnimationSpec(initial, target).also {
+                        if (it is TweenSpec<*>) probe.durations += it.durationMillis
+                    }
                 }
             }
             val clip = if (!tracked) clipInOverlayDuringTransition else
@@ -346,8 +384,8 @@ class RevolvingShelfMorphTest {
                 .35f, coverPath = artwork.paths[index])
         }
         val probe = Probe(FolioSharedKeys.bookCover(items[case.selected].id))
-        private val motion = resolveMotion(MotionPreferences(reduceMotion =
-            if (case.reduced) ReduceMotionMode.REDUCED else ReduceMotionMode.FULL), MotionTier.STANDARD, false)
+        private val motion = resolveMotion(MotionPreferences(coverMorph = case.tempo, reduceMotion =
+            if (case.reduced) ReduceMotionMode.REDUCED else ReduceMotionMode.FULL), case.tier, false)
         private val raster = Bitmap().apply {
             check(allocPixels(ImageInfo(case.width, 852, ColorType.RGBA_8888, ColorAlphaType.UNPREMUL)))
         }
@@ -359,8 +397,8 @@ class RevolvingShelfMorphTest {
                     SharedTransitionLayout(Modifier.fillMaxSize()) {
                         transitionScope = this
                         val observing = remember(this) { ObservingScope(this, probe) }
-                        FolioSharedElementProvider(observing, tabMorphActive = true) {
-                            val duration = motion[MotionKey.TabDissolve].durationMs.toInt()
+                        FolioSharedElementProvider(observing, tabMorphActive = case.tabMorph) {
+                            val duration = motion[if (case.tabMorph) MotionKey.TabDissolve else MotionKey.CoverMorph].durationMs.toInt()
                             AnimatedContent(home.value, Modifier.fillMaxSize(), transitionSpec = {
                                 ContentTransform(fadeIn(tween(duration), initialAlpha = 1f),
                                     fadeOut(keyframes { durationMillis = duration; 0f at 0 }), sizeTransform = null)
@@ -448,7 +486,7 @@ class RevolvingShelfMorphTest {
         }, content = {
             Box(Modifier.clickable(role = Role.Button) {}.semantics(mergeDescendants = true) {
                 selected = true
-                contentDescription = "Open details for ${item.title}"
+                contentDescription = "Continue reading ${item.title}"
             }) {
                 FolioCoverPlate(item.coverPath, item.title, item.subtitle,
                     Modifier.sharedElementOrNoop(FolioSharedKeys.bookCover(item.id)), width = width,

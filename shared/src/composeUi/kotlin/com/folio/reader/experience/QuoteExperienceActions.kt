@@ -9,8 +9,8 @@ import androidx.compose.runtime.setValue
 import com.folio.reader.ui.quotes.QuoteDisplayItem
 
 fun QuoteDisplayItem.exportSource() = ExportSource(highlight?.id ?: quote.id, book.id, book.displayTitle, book.displayAuthor,
-    quote.text, chapter?.title.orEmpty(), chapter?.id, highlight?.spineIndex ?: chapter?.spineIndex,
-    highlight?.startLocator, note?.content, book.coverPath)
+    quote.text, chapter?.title.orEmpty(), chapter?.id, readerTarget.spineIndex,
+    readerTarget.locator, note?.content, book.coverPath)
 
 @Composable fun QuoteExperienceActions(item: QuoteDisplayItem) {
     val env = LocalReadingEnvironment.current ?: return
@@ -34,7 +34,7 @@ fun QuoteDisplayItem.exportSource() = ExportSource(highlight?.id ?: quote.id, bo
             Text(item.quote.text.take(140), maxLines = 3)
         } }
         androidx.compose.material3.Button(enabled = chosen.isNotEmpty(), onClick = {
-            env.exports = items.filter { it.quote.id in chosen }.sortedWith(compareBy<QuoteDisplayItem> { it.book.displayTitle }.thenBy { it.chapter?.spineIndex ?: 0 }.thenBy { exportPassageOrder(it.highlight?.startLocator) }).map { it.exportSource() }
+            env.exports = items.filter { it.quote.id in chosen }.sortedWith(compareBy<QuoteDisplayItem> { it.book.displayTitle }.thenBy { it.readerTarget.spineIndex ?: 0 }.thenBy { exportPassageOrder(it.readerTarget.locator) }).map { it.exportSource() }
             onDismiss()
         }) { Text("Design ${chosen.size} passages") }
     }

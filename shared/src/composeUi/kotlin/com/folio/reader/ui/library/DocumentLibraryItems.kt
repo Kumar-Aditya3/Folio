@@ -30,10 +30,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import com.folio.reader.ui.components.FolioMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,10 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.reader.model.Document
@@ -59,7 +61,6 @@ import com.folio.reader.ui.components.decodeCoverImage
 import com.folio.reader.ui.components.folioPressable
 import com.folio.reader.ui.components.folioRightClick
 import com.folio.reader.ui.components.folioTypeGround
-import com.folio.reader.ui.components.rememberEntryProgress
 import com.folio.reader.ui.components.rememberFolioInteraction
 import com.folio.reader.ui.components.sharedElementOrNoop
 import com.folio.reader.ui.components.sharedTextOrNoop
@@ -85,9 +86,9 @@ fun DocumentGrid(
     onOpen: (Document) -> Unit,
     onDelete: (Document) -> Unit,
     onCategories: (Document) -> Unit,
-    onToggleSelection: (String) -> Unit
+    onToggleSelection: (String) -> Unit,
+    onShare: ((Document) -> Unit)? = null
 ) {
-    val entry = rememberEntryProgress(items.map { it.document.id })
     // Re-tap on the Library nav item scrolls the shelf back to its top.
     val gridScroll = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     LaunchedEffect(gridScroll) {
@@ -102,7 +103,7 @@ fun DocumentGrid(
     LazyVerticalGrid(
         state = gridScroll,
         columns = GridCells.Adaptive(minSize = FolioTokens.coverGridMin),
-        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = entry },
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = FolioTokens.gutter,
             end = FolioTokens.gutter,
@@ -122,7 +123,8 @@ fun DocumentGrid(
                 },
                 onLongClick = { onToggleSelection(item.document.id) },
                 onDelete = { onDelete(item.document) },
-                onCategories = { onCategories(item.document) }
+                onCategories = { onCategories(item.document) },
+                onShare = onShare?.let { share -> { share(item.document) } }
             )
         }
     }
@@ -137,15 +139,19 @@ private fun DocumentListItem(
     onOpen: () -> Unit,
     onLongClick: () -> Unit,
     onDelete: () -> Unit,
-    onCategories: () -> Unit
+    onCategories: () -> Unit,
+    onShare: (() -> Unit)? = null
 ) {
     val document = item.document
     val interaction = rememberFolioInteraction()
     var menuOpen by remember { mutableStateOf(false) }
+    var infoOpen by remember(document.id) { mutableStateOf(false) }
+    DocumentInfoSheet(item, infoOpen, { infoOpen = false }, onOpen, onCategories, onShare)
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .semantics { if (isSelectionMode) this.selected = selected }
                 // Only the selection tint fills the row; unselected rows sit on the
                 // shelf plate like a book, not an opaque `surface` strip.
                 //
@@ -194,11 +200,17 @@ private fun DocumentListItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.sharedTextOrNoop(FolioSharedKeys.documentTitle(document.id)),
                 )
-                Text(document.originalFilename, style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!document.originalFilename.equals(document.title, ignoreCase = true)) {
+                    Text(document.originalFilename, style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Text(document.primaryCaption(item.isLocalFileMissing), style = FolioTheme.typography.labelSmall, color = if (item.isLocalFileMissing) FolioTheme.colors.error else FolioTheme.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(document.secondaryCaption(), style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (document.normalizedProgress > 0.0) {
+            if (isSelectionMode) {
+                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                    if (selected) Icon(Icons.Filled.Check, null, tint = FolioTheme.colors.primary)
+                }
+            } else if (document.normalizedProgress > 0.0) {
                 FolioProgressBar(
                     progress = document.normalizedProgress.coerceIn(0.0, 1.0).toFloat(),
                     modifier = Modifier.width(52.dp).semantics { contentDescription = "${document.progressPercent()}% read" },
@@ -211,7 +223,8 @@ private fun DocumentListItem(
                 onOpen = onOpen,
                 onSelect = onLongClick,
                 onCategories = onCategories,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onInfo = { infoOpen = true }
             )
         }
         com.folio.reader.ui.components.FolioRule(Modifier.padding(horizontal = FolioTokens.gutter))
@@ -342,9 +355,15 @@ internal fun DocumentItemMenu(
     onOpen: () -> Unit,
     onSelect: () -> Unit,
     onCategories: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onInfo: (() -> Unit)? = null
 ) {
     com.folio.reader.ui.components.FolioMenu(expanded = expanded, onDismissRequest = onDismissRequest) {
+        if (onInfo != null) FolioMenuItem(
+            text = { Text("Document information") },
+            leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismissRequest(); onInfo() }
+        )
         FolioMenuItem(
             text = { Text("Open") },
             leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) },
@@ -375,22 +394,90 @@ internal fun DocumentItemMenu(
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun DocumentInfoSheet(
+    item: DocumentLibraryItem,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit,
+    onCategories: () -> Unit,
+    onShare: (() -> Unit)? = null,
+) {
+    val document = item.document
+    com.folio.reader.ui.components.FolioDialog(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        title = "Document information",
+        fillAlpha = 1f,
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            DocumentThumbnail(document, Modifier.size(76.dp, 104.dp)
+                .clip(FolioShapes.plate).background(FolioTheme.atmosphere.sunkenFill))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(document.title, style = FolioTheme.typography.titleLarge,
+                    color = FolioTheme.colors.onSurface)
+                Text(document.primaryCaption(item.isLocalFileMissing),
+                    style = FolioTheme.typography.bodySmall,
+                    color = if (item.isLocalFileMissing) FolioTheme.colors.error else FolioTheme.colors.onSurfaceVariant)
+                if (document.normalizedProgress > 0.0) {
+                    Text("${document.progressPercent()}% through this document",
+                        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.accentProgress)
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        val facts = listOfNotNull(
+            "Filename" to document.originalFilename,
+            document.author?.takeIf { it.isNotBlank() }?.let { "Author" to it },
+            "Imported" to formatDate(document.importedAt),
+            "Last opened" to (document.lastOpenedAt?.let(::formatDate) ?: "Not opened yet"),
+            document.localPath?.takeIf { it.isNotBlank() }?.let { "Local file" to it },
+        )
+        facts.forEach { (label, value) ->
+            Text(label, style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant)
+            Text(value, style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface)
+            Spacer(Modifier.height(10.dp))
+        }
+        document.description?.takeIf { it.isNotBlank() }?.let {
+            Text(it, style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface)
+            Spacer(Modifier.height(12.dp))
+        }
+        if (item.isLocalFileMissing) {
+            Text("The local file is unavailable. Your library entry is kept, but it cannot be opened or shared until the file is restored.",
+                style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.error)
+        }
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = { onDismiss(); onCategories() }) { Text("Categories") }
+            if (onShare != null) TextButton(
+                enabled = !item.isLocalFileMissing,
+                onClick = { onDismiss(); onShare() },
+            ) { Text("Share file") }
+            TextButton(onClick = { onDismiss(); onOpen() }, enabled = !item.isLocalFileMissing) {
+                Text("Open document")
+            }
+        }
+    }
+}
+
 private fun Document.primaryCaption(missing: Boolean): String = when {
     missing -> "Local file missing"
-    format == DocumentFormat.PDF && pageCount != null -> "${format.name} · ${formatBytes(byteSize)} · $pageCount pages"
-    else -> "${format.name} · ${formatBytes(byteSize)}"
+    format == DocumentFormat.PDF && pageCount != null -> "${format.name} · ${formatDocumentBytes(byteSize)} · $pageCount pages"
+    else -> "${format.name} · ${formatDocumentBytes(byteSize)}"
 }
 
 private fun Document.secondaryCaption(): String {
-    val opened = lastOpenedAt?.let { "Opened ${formatDate(it)}" } ?: "Never opened"
-    return "Imported ${formatDate(importedAt)} · $opened · ${progressPercent()}%"
+    return lastOpenedAt?.let { "Opened ${formatDate(it)}" } ?: "Added ${formatDate(importedAt)}"
 }
 
 private fun Document.progressPercent(): Int =
     (normalizedProgress.coerceIn(0.0, 1.0) * 100).toInt()
 
-private fun formatBytes(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
+internal fun formatDocumentBytes(bytes: Long): String {
+    if (bytes < 1024) return "${bytes.coerceAtLeast(0)} B"
     val units = listOf("KB", "MB", "GB", "TB")
     var value = bytes.toDouble() / 1024.0
     var unit = 0
@@ -414,14 +501,18 @@ private fun DocumentGridItem(
     onOpen: () -> Unit,
     onLongClick: () -> Unit,
     onDelete: () -> Unit,
-    onCategories: () -> Unit
+    onCategories: () -> Unit,
+    onShare: (() -> Unit)? = null
 ) {
     val document = item.document
     val interaction = rememberFolioInteraction()
     var menuOpen by remember { mutableStateOf(false) }
+    var infoOpen by remember(document.id) { mutableStateOf(false) }
+    DocumentInfoSheet(item, infoOpen, { infoOpen = false }, onOpen, onCategories, onShare)
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics { if (isSelectionMode) this.selected = selected }
             // No opaque card fill: like BookCard, the title sits straight on the
             // shelf atmosphere, not a solid `surface` rectangle. The cover below
             // carries its own plate, so the only container fill is the selection
@@ -480,6 +571,11 @@ private fun DocumentGridItem(
                     )
                 }
             }
+            if (selected) {
+                Icon(Icons.Filled.Check, "Selected", tint = FolioTheme.colors.onPrimary,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                        .background(FolioTheme.colors.primary, FolioShapes.pill).padding(4.dp).size(18.dp))
+            }
         }
         // Same wash as BookCard and MangaGridItem. A document cell is the worst case
         // on the shelf — three stacked caption lines at labelSmall, the smallest type
@@ -495,7 +591,7 @@ private fun DocumentGridItem(
         ) {
             Text(
                 document.title,
-                style = FolioTheme.typography.labelMedium,
+                style = FolioTheme.typography.titleSmall,
                 color = FolioTheme.colors.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -510,7 +606,8 @@ private fun DocumentGridItem(
             onOpen = onOpen,
             onSelect = onLongClick,
             onCategories = onCategories,
-            onDelete = onDelete
+            onDelete = onDelete,
+            onInfo = { infoOpen = true }
         )
     }
 }
@@ -523,16 +620,16 @@ fun DocumentList(
     onOpen: (Document) -> Unit,
     onDelete: (Document) -> Unit,
     onCategories: (Document) -> Unit,
-    onToggleSelection: (String) -> Unit
+    onToggleSelection: (String) -> Unit,
+    onShare: ((Document) -> Unit)? = null
 ) {
-    val entry = rememberEntryProgress(items.map { it.document.id })
     // §16 P6 (issue 4): the same shelf surface DocumentGrid got — see DocumentGrid. The P6
     // pass only reached the grid renderers, so the documents *list* was bare type over the
     // Mirage field while the documents *grid* sat on a plate.
     val listScroll = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(
         state = listScroll,
-        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = entry },
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             top = FolioTokens.space2 + LocalFolioTopInset.current,
             bottom = FolioTokens.spaceMovement + LocalFolioBarInset.current
@@ -548,7 +645,8 @@ fun DocumentList(
                 },
                 onLongClick = { onToggleSelection(item.document.id) },
                 onDelete = { onDelete(item.document) },
-                onCategories = { onCategories(item.document) }
+                onCategories = { onCategories(item.document) },
+                onShare = onShare?.let { share -> { share(item.document) } }
             )
         }
     }

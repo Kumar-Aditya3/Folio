@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
     /** First imported item's route, opened once the shelf prompt is done. */
     private var pendingImportRoute: String? = null
     internal lateinit var navModel: FolioNavModelImpl
-    private var pendingOpenRoute: String? = null
+    private var pendingOpenRoute by mutableStateOf<String?>(null)
     private var pendingSurfaceManga = false
 
     override fun onStop() {
@@ -168,16 +168,22 @@ class MainActivity : ComponentActivity() {
             SideEffect {
                 navModel = model
                 model.navController = navController.takeUnless { firstRun.pending }
-                pendingOpenRoute?.takeUnless { firstRun.pending }?.let { route ->
-                    pendingOpenRoute = null
-                    if (pendingSurfaceManga) {
-                        model.libraryModeLoaded = true
-                        model.libraryMode = LibraryMode.MANGA
-                        pendingSurfaceManga = false
-                    }
-                    navController.goToTopLevelTab(if (route in FolioRoutes.BAR_ROUTES) route else FolioRoutes.LIBRARY)
-                    if (route !in FolioRoutes.BAR_ROUTES) navController.navigate(route) { launchSingleTop = true }
+            }
+            LaunchedEffect(navController, firstRun.pending, pendingOpenRoute) {
+                val route = pendingOpenRoute ?: return@LaunchedEffect
+                if (firstRun.pending) return@LaunchedEffect
+                // FolioNavShell subcomposes NavHost in BoxWithConstraints, after this
+                // parent's effects can run. Wait for its first entry before navigating;
+                // a published controller alone does not mean its graph is installed.
+                navController.currentBackStackEntryFlow.first()
+                if (pendingSurfaceManga) {
+                    model.libraryModeLoaded = true
+                    model.libraryMode = LibraryMode.MANGA
                 }
+                navController.goToTopLevelTab(if (route in FolioRoutes.BAR_ROUTES) route else FolioRoutes.LIBRARY)
+                if (route !in FolioRoutes.BAR_ROUTES) navController.navigate(route) { launchSingleTop = true }
+                pendingSurfaceManga = false
+                pendingOpenRoute = null
             }
 
             // ── Document pickers (bodies live in nav/FolioNavModelImporters.kt) ──
@@ -322,18 +328,6 @@ class MainActivity : ComponentActivity() {
                     else -> finish()
                 }
             }
-            androidx.activity.compose.PredictiveBackHandler { progress ->
-                try {
-                    progress.collect { event -> backProgress = event.progress }
-                    // The flow completing is the commit.
-                    onBackWalked()
-                    backProgress = 0f
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    // The gesture was abandoned — snap the chrome back.
-                    backProgress = 0f
-                }
-            }
-
             // The app chrome follows the app's own light/dark choice. A reading theme
             // describes the page and nothing else — feeding themeId in here is what
             // made the two bleed into each other.
@@ -471,7 +465,32 @@ class MainActivity : ComponentActivity() {
                         // every animation in the tree and Android and desktop cannot drift
                         // apart. See ui/theme/Motion.kt.
                         motion = model.globalSettings.motion,
+                        materials = model.globalSettings.materials,
                     ) {
+                    val backReturnScope = androidx.compose.runtime.rememberCoroutineScope()
+                    var backReturnJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+                    val reducedBack = com.folio.reader.ui.theme.LocalMotion.current.reduced ||
+                        !com.folio.reader.ui.theme.rememberMotionEnabled()
+                    val backReturnAnimation = com.folio.reader.ui.theme.rememberMotionAnimation<Float>(
+                        com.folio.reader.ui.theme.MotionKey.NavPop,
+                    )
+                    androidx.activity.compose.PredictiveBackHandler { progress ->
+                        backReturnJob?.cancel()
+                        try {
+                            progress.collect { event -> backProgress = if (reducedBack) 0f else event.progress }
+                            onBackWalked()
+                            backProgress = 0f
+                        } catch (_: kotlinx.coroutines.CancellationException) {
+                            if (reducedBack) backProgress = 0f
+                            else backReturnJob = backReturnScope.launch {
+                                androidx.compose.animation.core.animate(
+                                    initialValue = backProgress,
+                                    targetValue = 0f,
+                                    animationSpec = backReturnAnimation,
+                                ) { value, _ -> backProgress = value }
+                            }
+                        }
+                    }
 com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository, graph.bookRepository, graph.highlightRepository, graph.noteRepository, graph.sessionRepository,
     mangaStats = remember(graph.database) { com.folio.reader.database.JdbcMangaStatisticsRepository(graph.database) }) {
 
@@ -649,7 +668,21 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                                 .matchParentSize()
                                 .folioRoomSource()
                         ) {
-                            FolioThemeBackground(Modifier.matchParentSize())
+                            val librarySearching = when (model.libraryMode) {
+                                LibraryMode.BOOKS -> model.bookSearchActive
+                                LibraryMode.MANGA -> model.mangaSearchActive
+                                LibraryMode.DOCUMENTS -> model.documentSearchActive
+                            }
+                            FolioThemeBackground(
+                                modifier = Modifier.matchParentSize(),
+                                emphasis = when {
+                                    currentRoute == FolioRoutes.HOME -> 1f
+                                    currentRoute == FolioRoutes.LIBRARY && librarySearching -> 0.4f
+                                    currentRoute == FolioRoutes.LIBRARY -> 0.68f
+                                    currentRoute == FolioRoutes.BOOK_DETAIL || currentRoute == FolioRoutes.MANGA_DETAIL -> 0.85f
+                                    else -> 0.55f
+                                },
+                            )
                             Box(Modifier.matchParentSize().folioLamp(folioLamp))
                             // The **room scrim**: one permanent soft shade over the field and
                             // the lamp and under every screen in the app. See
@@ -813,6 +846,8 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
         appScope.launch(Dispatchers.IO) {
             val temporaryFiles = mutableListOf<File>()
             try {
+                var unreadableFiles = 0
+                var unreadableReason: String? = null
                 val incoming = uris.mapIndexedNotNull { index, uri ->
                     withContext(Dispatchers.Main) {
                         importStatus = "Copying ${index + 1}/${uris.size}..."
@@ -838,13 +873,22 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                             sha256 = digest.takeIf { tempFile.length() == streamedBytes }
                         )
                     }.onFailure { error ->
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        unreadableFiles++
+                        if (unreadableReason == null) unreadableReason = error.message
                         withContext(Dispatchers.Main) {
                             importStatus = "Import failed: ${error.message ?: "unable to read content"}"
                         }
                     }.getOrNull()
                 }
 
-                if (incoming.isEmpty()) return@launch
+                if (incoming.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        importStatus = com.folio.reader.importer.importResultSummary(emptyList(), unreadableFiles) +
+                            (unreadableReason?.let { ". $it" } ?: "")
+                    }
+                    return@launch
+                }
                 withContext(Dispatchers.Main) {
                     importStatus = "Importing ${incoming.size} file(s)..."
                 }
@@ -877,16 +921,8 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                     ?: results.firstNotNullOfOrNull { it.openRoute() }
                 val failure = results.firstNotNullOfOrNull { it.failureReason() }
                 withContext(Dispatchers.Main) {
-                    importStatus = when {
-                        successful > 0 && duplicates > 0 ->
-                            "Imported $successful of ${uris.size} file(s) • " +
-                                "$duplicates already in library"
-                        successful > 0 ->
-                            "Imported $successful of ${uris.size} file(s)"
-                        duplicates > 0 -> "Already in library"
-                        failure != null -> "Import failed: $failure"
-                        else -> "No supported files were imported"
-                    }
+                    importStatus = com.folio.reader.importer.importResultSummary(results, unreadableFiles)
+                    if (successful == 0 && duplicates == 0 && failure != null) importStatus += ". $failure"
                     if (restored > 0) {
                         importStatus += " • progress restored from cloud"
                     }
@@ -1153,18 +1189,10 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                         else -> FolioRoutes.HOME
                     } ?: FolioRoutes.LIBRARY
                 }
-                val controller = if (::navModel.isInitialized) navModel.navController else null
-                if (::navModel.isInitialized && kind == "manga") {
-                    navModel.libraryModeLoaded = true
-                    navModel.libraryMode = LibraryMode.MANGA
-                }
-                if (controller != null) {
-                    controller.goToTopLevelTab(if (route in FolioRoutes.BAR_ROUTES) route else FolioRoutes.LIBRARY)
-                    if (route !in FolioRoutes.BAR_ROUTES) controller.navigate(route) { launchSingleTop = true }
-                } else {
-                    pendingSurfaceManga = kind == "manga"
-                    pendingOpenRoute = route
-                }
+                // Queue warm launches too: onNewIntent can run while NavHost is
+                // still mounting. Observable state also wakes an already-idle UI.
+                pendingSurfaceManga = kind == "manga"
+                pendingOpenRoute = route
             }
             return
         }

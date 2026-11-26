@@ -32,11 +32,13 @@ private data class SoundControlStatus(val playing: Boolean, val remainingMs: Lon
     val initial = session.sound.state.value
     val sound by status.collectAsState(SoundControlStatus(initial.playing, initial.remainingMs, initial.error))
     val p = settings.soundscape
-    var expanded by remember { mutableStateOf(true) }
+    var expanded by remember { mutableStateOf(false) }
     var customTimer by remember { mutableStateOf(false) }
     val expansion = rememberMotionAnimation<androidx.compose.ui.unit.IntSize>(MotionKey.SoundscapeExpand)
     Column(Modifier.fillMaxWidth().animateContentSize(expansion), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+            .clickable(role = Role.Button) { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Soundscape", style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface)
                 val remaining = sound.remainingMs?.let { " · ${it / 60000}:${((it / 1000) % 60).toString().padStart(2, '0')} left" }.orEmpty()

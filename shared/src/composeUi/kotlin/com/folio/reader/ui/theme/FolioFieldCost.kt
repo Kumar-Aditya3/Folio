@@ -127,7 +127,15 @@ object FolioFieldCost {
 fun FolioFieldKind.fieldRenderScale(): Float = when (this) {
     // Pitched in device pixels — the motif moves if the render does.
     FolioFieldKind.Dithering,
-    FolioFieldKind.DotGrid -> FolioFieldCost.scalePattern
+    FolioFieldKind.DotGrid,
+    FolioFieldKind.WindowShadows,
+    FolioFieldKind.FlutedGlass,
+    FolioFieldKind.EmbossedPaper,
+    FolioFieldKind.PrismaticLight,
+    FolioFieldKind.GlassCaustics,
+    FolioFieldKind.InterferenceArcs,
+    FolioFieldKind.Eclipse,
+    FolioFieldKind.Chladni -> FolioFieldCost.scalePattern
 
     // Broad gradients and cloud density tolerate the softest sampling. The custom programs use
     // normalised field coordinates, so downsampling never grows their motif.

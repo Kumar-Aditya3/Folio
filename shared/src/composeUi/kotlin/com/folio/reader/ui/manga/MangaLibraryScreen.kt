@@ -96,6 +96,7 @@ fun MangaLibraryScreen(
     val categories by viewModel.categories.collectAsState()
     val query by viewModel.query.collectAsState()
     val searchScope by viewModel.searchScope.collectAsState()
+    val sourceSearchQuery by viewModel.sourceSearchQuery.collectAsState()
     val selectedIds by viewModel.selectedIds.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val bulkCategoryInitial by viewModel.bulkPickerInitial.collectAsState()
@@ -165,17 +166,13 @@ fun MangaLibraryScreen(
         if (!searchActive) browseViewModel?.exitSearch()
     }
 
-    // Drive the global source search from the shared query text. Re-keyed on scope and
-    // visibility too, so switching to All sources resumes the same query the library
-    // scope was showing. When the scope switches away from SOURCES we simply stop;
-    // exitSearch() is only called when the search bar itself closes (above) so cached
-    // results survive scope toggles.
-    LaunchedEffect(searchingSources, query) {
+    // Keep remote results stable while the next title is being edited.
+    LaunchedEffect(searchingSources, sourceSearchQuery) {
         val browseVm = browseViewModel ?: return@LaunchedEffect
-        if (!searchingSources) return@LaunchedEffect
-        kotlinx.coroutines.delay(350)
-        val trimmed = query.trim()
-        browseVm.globalSearch(if (trimmed.length >= 2) trimmed else "")
+        if (searchingSources) browseVm.globalSearch(sourceSearchQuery)
+    }
+    LaunchedEffect(searchActive, query) {
+        if (!searchActive || query.isBlank()) viewModel.sourceSearchQuery.value = ""
     }
 
     // The shelf runs full-bleed to the top of the window and the masthead floats over
@@ -193,7 +190,7 @@ fun MangaLibraryScreen(
                 SourceSearchResults(
                     viewModel = browseVm,
                     onOpenManga = onOpenManga,
-                    onOpenSource = { source -> onOpenSource(source, query.trim()) },
+                    onOpenSource = { source -> onOpenSource(source, sourceSearchQuery) },
                 )
             }
         } else if (!categoryReady && !isSelectionMode && !searchActive) {

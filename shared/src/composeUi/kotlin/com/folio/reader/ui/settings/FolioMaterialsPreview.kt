@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import com.folio.reader.ui.theme.LocalFolioSurfaceOpacity
 import com.folio.reader.ui.theme.surfaceOpacity
@@ -25,6 +26,7 @@ import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.MotionKey
 import com.folio.reader.ui.theme.rememberMotionAnimation
 import com.folio.reader.ui.theme.rememberMotionEnabled
+import com.folio.reader.ui.theme.LocalMotion
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -33,7 +35,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun FolioMaterialsPreview(settings: ReaderSettings, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
-    val motion = rememberMotionEnabled()
+    val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     var lifted by remember { mutableStateOf(false) }
     var reset by remember { mutableStateOf<Job?>(null) }
     val depth = animateFloatAsState(if (lifted && motion) 1f else 0f,
@@ -43,34 +45,31 @@ fun FolioMaterialsPreview(settings: ReaderSettings, modifier: Modifier = Modifie
         com.folio.reader.ui.theme.LocalFolioVibrancy provides com.folio.reader.ui.theme.FolioVibrancy(settings.vibrancy),
         com.folio.reader.ui.theme.LocalFolioSheen provides com.folio.reader.ui.theme.FolioSheen(settings.metallicSheen),
     ) {
-    FolioArtworkScene(FolioArtwork("preview:binding", null), modifier.fillMaxWidth(), enabled = settings.ambientColor) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            FolioEyebrow("Your reading room", accent = FolioTheme.colors.accentDiscovery)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                FolioCoverPlate(null, "Small Worlds", "A. Reader", width = 74.dp, small = true,
-                    modifier = Modifier.graphicsLayer {
-                        rotationY = depth.value * -12f
-                        translationY = depth.value * -6.dp.toPx()
-                    })
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("A place for the next chapter", style = FolioTheme.typography.headlineSmall,
-                        color = FolioTheme.colors.onSurface)
-                    Text("Artwork, pages and light", style = FolioTheme.typography.bodySmall,
-                        color = FolioTheme.colors.onSurfaceVariant)
+        FolioArtworkScene(FolioArtwork("preview:binding", null), modifier.fillMaxWidth(), enabled = settings.ambientColor) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FolioEyebrow("Library preview", accent = FolioTheme.colors.accentDiscovery)
+                FolioGlassPanel {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        FolioCoverPlate(null, "Small Worlds", "A. Reader", width = 48.dp, small = true,
+                            modifier = Modifier.graphicsLayer {
+                                rotationY = depth.value * -12f
+                                translationY = depth.value * -4.dp.toPx()
+                            })
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text("Small Worlds", style = FolioTheme.typography.titleMedium,
+                                color = FolioTheme.colors.onSurface)
+                            Text("Chapter 3 · 63% read", style = FolioTheme.typography.bodySmall,
+                                color = FolioTheme.colors.onSurfaceVariant)
+                            FolioProgressBar(.63f)
+                        }
+                    }
+                    TextButton(onClick = {
+                        reset?.cancel()
+                        lifted = true
+                        reset = scope.launch { delay(450); lifted = false }
+                    }, enabled = motion) { Text(if (motion) "Try cover motion" else "Still preview · reduced motion") }
                 }
             }
-            FolioGlassPanel {
-                Text("Soft light. Clear controls.", style = FolioTheme.typography.titleMedium,
-                    color = FolioTheme.colors.onSurface)
-                Text("More, settings and statistics share this surface.",
-                    style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
-            }
-            FolioActionDock("Preview motion", if (motion) "Tap to lift the cover" else "Reduced motion is active", {
-                reset?.cancel()
-                lifted = true
-                reset = scope.launch { delay(450); lifted = false }
-            }, progress = .63f)
         }
-    }
     }
 }

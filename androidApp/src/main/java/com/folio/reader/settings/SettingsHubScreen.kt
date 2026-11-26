@@ -264,7 +264,7 @@ fun SettingsHubScreen(
                     HubRow(
                         icon = Icons.Filled.Animation,
                         title = "Animations",
-                        subtitle = "How much the app and the background move",
+                        subtitle = "Calm, Standard or Lively; optional fine-tuning",
                         accent = colors.accentDiscovery,
                         onClick = { onOpenSettings(FolioSettingsCategory.ANIMATIONS) }
                     )
@@ -309,21 +309,21 @@ fun SettingsHubScreen(
                     HubRow(
                         icon = Icons.AutoMirrored.Filled.Label,
                         title = "Tags",
-                        subtitle = "Organise books with tags",
+                        subtitle = "A book and highlight index of your labels",
                         accent = colors.accentAnnotation,
                         onClick = onOpenTags
                     )
                     HubRow(
                         icon = Icons.Filled.FormatQuote,
                         title = "Quotes",
-                        subtitle = "Saved passages across books",
+                        subtitle = "Book passages and your manga notes",
                         accent = colors.accentAnnotation,
                         onClick = onOpenQuotes
                     )
                     HubRow(
                         icon = Icons.Filled.History,
                         title = "Revisit",
-                        subtitle = "Books worth returning to",
+                        subtitle = "Scheduled reviews and unresolved markers",
                         accent = colors.accentAnnotation,
                         onClick = onOpenRevisit
                     )

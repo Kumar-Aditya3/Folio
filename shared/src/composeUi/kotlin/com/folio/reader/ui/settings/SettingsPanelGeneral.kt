@@ -54,6 +54,7 @@ fun GeneralSettingsPanel(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceBeat)
     ) {
+        MaterialStudioSettings(settings, onSettingsChange)
         // Theme packs: one theme, two faces. The switch applies the active
         // pack's other face; tapping a card applies the face being shown.
         Column(

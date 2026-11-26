@@ -54,6 +54,7 @@ import com.folio.reader.ui.components.FolioRule
 import com.folio.reader.ui.components.FolioSegmented
 import com.folio.reader.ui.components.FolioSlider
 import com.folio.reader.ui.reader.ReaderTypefacePicker
+import com.folio.reader.ui.reader.ReaderToolDisclosure
 import com.folio.reader.ui.reader.readerSettingsSheet
 import com.folio.reader.ui.components.folioSettingsChoice
 import com.folio.reader.ui.components.rememberFolioSheetMorphShape
@@ -128,7 +129,7 @@ fun DocumentSettingsPanel(
             }
         }
         Text(
-            "These apply to every document, not to your books.",
+            "Text & paper settings apply to reflowable documents, not fixed PDF pages or books.",
             style = FolioTheme.typography.bodySmall,
             color = FolioTheme.colors.onSurfaceVariant
         )
@@ -171,13 +172,6 @@ fun DocumentSettingsPanel(
                 )
             }
 
-            SegmentedRow(
-                label = "Weight",
-                options = listOf("300" to "Light", "400" to "Regular", "500" to "Medium", "700" to "Bold"),
-                selectedValue = settings.fontWeight.toString(),
-                onSelect = { value -> value.toIntOrNull()?.let { onSettingsChange(settings.copy(fontWeight = it)) } },
-            )
-
             LabeledSlider(
                 label = "Line spacing",
                 valueLabel = "%.1f".format(settings.lineHeight),
@@ -187,6 +181,13 @@ fun DocumentSettingsPanel(
                 onValueChange = { onSettingsChange(settings.copy(lineHeight = it)) },
             )
 
+            ReaderToolDisclosure("Advanced typography", "Weight and paragraph spacing") {
+            SegmentedRow(
+                label = "Weight",
+                options = listOf("300" to "Light", "400" to "Regular", "500" to "Medium", "700" to "Bold"),
+                selectedValue = settings.fontWeight.toString(),
+                onSelect = { value -> value.toIntOrNull()?.let { onSettingsChange(settings.copy(fontWeight = it)) } },
+            )
             LabeledSlider(
                 label = "Paragraph spacing",
                 valueLabel = "%.1f".format(settings.paragraphSpacing),
@@ -195,6 +196,7 @@ fun DocumentSettingsPanel(
                 accent = accentText,
                 onValueChange = { onSettingsChange(settings.copy(paragraphSpacing = it)) },
             )
+            }
         }
 
         FolioRule()
@@ -278,30 +280,7 @@ fun DocumentSettingsPanel(
                 }
             }
 
-            // Highlight colour from the active theme's own palette.
-            Column(verticalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
-                Text("Highlight", style = FolioTheme.typography.labelLarge, color = FolioTheme.colors.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(FolioTokens.space1)) {
-                    (settings.customTheme ?: com.folio.reader.settings.Theme.getPreset(settings.themeId))
-                        .highlightColors.forEachIndexed { index, argb ->
-                            val selected = index == settings.highlightColorIndex
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(FolioShapes.chip)
-                                    .background(Color(argb))
-                                    .border(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) accentText else FolioTheme.colors.outline,
-                                        shape = FolioShapes.chip
-                                    )
-                                    .clickable { onSettingsChange(settings.copy(highlightColorIndex = index)) }
-                            )
-                        }
-                }
-            }
-
-            // Reader display: progress block + clock, mirroring the reader's own toggles.
+            ReaderToolDisclosure("Reader display", "Progress and clock") {
             ToggleRow(
                 label = "Progress bar",
                 description = "Show the page block and where you are",
@@ -314,7 +293,11 @@ fun DocumentSettingsPanel(
                 checked = settings.showClock,
                 onChange = { onSettingsChange(settings.copy(showClock = it)) },
             )
+            }
         }
+
+        Text("Saved keeps document bookmarks. Text highlights and notes are not available in this reader.",
+            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
 
         // Same embedded choice treatment as the other settings actions.
         Row(

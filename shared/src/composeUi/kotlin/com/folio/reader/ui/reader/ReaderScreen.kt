@@ -118,6 +118,7 @@ fun ReaderScreen(
     searchQuery: String = "",
     searchResults: List<com.folio.reader.database.SearchResult> = emptyList(),
     searching: Boolean = false,
+    searchFailure: String? = null,
     onSearchQueryChange: (String) -> Unit = {},
     onCloseSearch: () -> Unit = {},
     onChapterChange: (Int) -> Unit,
@@ -229,10 +230,9 @@ fun ReaderScreen(
     val morphMotion = com.folio.reader.ui.theme.rememberMotionEnabled()
     val plateAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (contentPainted) 0f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = if (morphMotion) FolioTokens.motionStandard.toInt() else 0,
-            easing = androidx.compose.animation.core.FastOutSlowInEasing,
-        ),
+        animationSpec = if (morphMotion) com.folio.reader.ui.theme.rememberMotionAnimation<Float>(
+            com.folio.reader.ui.theme.MotionKey.ReaderPlateDissolve,
+        ) else androidx.compose.animation.core.snap(),
         label = "morphPlateDissolve",
     )
     // Drop the plate once it has fully faded (or at once under reduce-motion), so
@@ -314,6 +314,9 @@ fun ReaderScreen(
     // only once that chapter is on screen, else the seek would move the old chapter.
     var pendingJump by remember { mutableStateOf<Triple<Int, String?, Float?>?>(null) }
     var seekTargetReq by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var findLandingError by remember { mutableStateOf<String?>(null) }
+    var selectedSearchResult by remember { mutableStateOf<com.folio.reader.database.SearchResult?>(null) }
+    LaunchedEffect(searchQuery) { findLandingError = null; selectedSearchResult = null }
     // The chapter a jump aimed at, with the fraction that row's own heading sits at. `goToChapter`
     // reseeds `chapterProgress` to 0.0 for a jump and the page's first report arrives a beat later, so
     // in that window a heading-less book — several Contents rows sharing one spine file — has no
@@ -625,7 +628,7 @@ fun ReaderScreen(
     }
     val selectionConsumed: () -> Unit = { pageSelection = null; pageSelectionBounds = null; clearSelTick++ }
     fun beginSelectionNote(inWorkspace: Boolean) {
-        val selected = pageSelection ?: return
+        val selected = selectionNoteDraftKey ?: pageSelection ?: return
         if (onNoteSelection == null) return
         if (selectionNoteDraftKey != selected) selectionNoteText = ""
         selectionNoteDraftKey = selected
@@ -651,6 +654,10 @@ fun ReaderScreen(
     }
     val openAnnotations: () -> Unit = {
         val opening = !showAnnotations
+        if (opening && selectionNoteDraftKey != null) {
+            selectionNote = selectionNoteDraftKey
+            noteInWorkspace = true
+        }
         onToggleAnnotations()
         if (opening) showReaderPanel = false
     }
@@ -692,7 +699,10 @@ fun ReaderScreen(
         when (tool) {
             ReaderTool.Listen -> showListen = true
             ReaderTool.Contents -> onToggleToc()
-            ReaderTool.Saved -> onToggleAnnotations()
+            ReaderTool.Saved -> {
+                if (selectionNoteDraftKey != null) { selectionNote = selectionNoteDraftKey; noteInWorkspace = true }
+                onToggleAnnotations()
+            }
             ReaderTool.Search -> onSearchClick()
             ReaderTool.Settings -> showReaderPanel = true
             ReaderTool.Echoes -> showEchoesWorkspace = true
@@ -718,6 +728,14 @@ fun ReaderScreen(
     com.folio.reader.ui.components.FolioSuppressibleBackdrop(suppress = true) {
     FolioTheme.MaterialTheme(darkTheme = appIsDark, colors = appColors) {
     androidx.compose.runtime.CompositionLocalProvider(
+        com.folio.reader.ui.render.LocalReaderFindResult provides { query, occurrence, found ->
+            if (query == com.folio.reader.database.normalizeFindText(searchQuery) &&
+                occurrence == selectedSearchResult?.findOccurrence) {
+                findLandingError = if (found) null else
+                    "This indexed match could not be located in the displayed chapter. The index may be out of date."
+                if (!found && !showSearch) openSearchAction()
+            }
+        },
         com.folio.reader.ui.render.LocalOverlayHtml provides overlayHtml,
         com.folio.reader.ui.render.LocalReaderPageNavigator provides if (occludes) pageNavigator else null,
         com.folio.reader.ui.render.LocalOverlayAction provides { a ->
@@ -1146,8 +1164,11 @@ fun ReaderScreen(
                 val landing = pageBlockSeekTarget(chapterStops, preview)
                 ReaderNavigationPreview(chapters.getOrNull(landing.chapterIndex)?.title.orEmpty(),
                     "${landing.chapterIndex + 1} / ${chapters.size}  ·  ${(preview * 100).roundToInt()}%",
-                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp),
-                    passage = scrubPassage?.text, loading = scrubLoading)
+                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp)
+                        .offset(x = if (com.folio.reader.ui.theme.LocalMaterialPreferences.current.enabled)
+                            (maxWidth - minOf(320.dp, (maxWidth - 32.dp).coerceAtLeast(0.dp)) - 32.dp).coerceAtLeast(0.dp) *
+                                (preview.coerceIn(0f, 1f) - .5f) else 0.dp),
+                    passage = scrubPassage?.text, loading = scrubLoading, fraction = preview)
             } else if (returnOrigin != null && showControls && selection == null) {
                 val origin = returnOrigin!!
                 ReaderReturnButton(chapterLabel(origin.spineIndex, origin.chapterId), onClick = {
@@ -1193,13 +1214,18 @@ fun ReaderScreen(
             searchQuery = searchQuery,
             searchResults = searchResults,
             searching = searching,
+            searchFailure = findLandingError ?: searchFailure,
+            selectedSearchResult = selectedSearchResult,
             onSearchQueryChange = onSearchQueryChange,
-            // A hit is a chapter, so it lands the way a Contents row does — and the sheet gets out
-            // of the way, because the reader asked to see the page, not the results.
             onSearchResultClick = { hit ->
+                findLandingError = null
+                selectedSearchResult = hit
                 keepOrigin()
-                jumpToChapter(hit.spineIndex)
-                onCloseSearch()
+                val index = chapters.indexOfFirst { it.id == hit.chapterId }.takeIf { it >= 0 }
+                    ?: chapters.indexOfFirst { it.spineIndex == hit.spineIndex }
+                if (index >= 0) jumpToChapter(index,
+                    sourceLocator = hit.findText?.let { com.folio.reader.database.readerFindTarget(it, hit.findOccurrence) })
+                if (hit.findText == null) onCloseSearch()
             },
             onCloseSearch = onCloseSearch,
             tocEntries = tocEntries,
@@ -1236,7 +1262,8 @@ fun ReaderScreen(
                     onSave = {
                         onNoteSelection?.invoke(selected.first, selected.second, selected.third, selectionNoteText.trim())
                         closeSelectionNote(true)
-                    }, onCancel = { closeSelectionNote(true) }, embedded = true, autoFocus = true)
+                    }, onCancel = { closeSelectionNote(true) }, embedded = true, autoFocus = true,
+                    onRetain = { closeSelectionNote(false) })
             } } else null,
             contents = {
                 if (desktopChrome != null) {

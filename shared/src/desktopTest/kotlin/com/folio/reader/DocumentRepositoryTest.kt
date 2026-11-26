@@ -95,6 +95,27 @@ class DocumentRepositoryTest {
     }
 
     @Test
+    fun `reopening a document publishes its full last opened timestamp`() = runBlocking {
+        val oldTime = Instant.parse("2026-11-01T00:00:00Z")
+        documents.upsertDocument(document().copy(lastOpenedAt = oldTime))
+        documents.upsertDocument(document(id = "doc-2", hash = "hash-2"))
+        assertNull(documents.getDocument("doc-2")?.lastOpenedAt)
+        val observedUpdate = async(start = CoroutineStart.UNDISPATCHED) {
+            documents.observeDocuments().drop(1).first()
+        }
+
+        val beforeOpen = kotlinx.datetime.Clock.System.now()
+        documents.markOpened("doc-2")
+        val observed = observedUpdate.await()
+        assertEquals("doc-2", observed.first().id)
+        val lastOpened = kotlin.test.assertNotNull(observed.first().lastOpenedAt)
+        assertTrue(lastOpened >= beforeOpen)
+        assertTrue(lastOpened <= kotlinx.datetime.Clock.System.now())
+        assertEquals(lastOpened, documents.getDocument("doc-2")?.lastOpenedAt)
+        Unit
+    }
+
+    @Test
     fun `fixed and reflowable positions and bookmarks roundtrip`() = runBlocking {
         documents.upsertDocument(document())
         val fixed = DocumentPosition(

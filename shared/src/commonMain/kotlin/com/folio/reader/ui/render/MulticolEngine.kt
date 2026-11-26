@@ -348,11 +348,19 @@ function targetEl(t){
   return el;
 }
 function land(el,target){if(dirty)measure();page=pageForEl(el);posFrac=maxPage()>0?page/maxPage():0;apply(false);root.style.opacity='1';revealed=true;setStick(el,target);report_();}
+${ReaderFindDom.js}
 window.__folioSeekTo=function(t){
   // The host scopes a windowed seek as "c:<chapterId>|<target>". A paged document holds
   // exactly one chapter, so the scope carries no information here — but leaving it on the
   // string made parts[1] parse as NaN and the jump silently did nothing.
   var raw=String(t);if(raw.indexOf('c:')===0){var bar=raw.indexOf('|');if(bar>0)raw=raw.substring(bar+1);}
+  if(raw.indexOf('q:')===0){
+    var sep=raw.indexOf(':',2),occurrence=parseInt(raw.substring(2,sep),10)||0,query=raw.substring(sep+1);
+    var found=folioFindOccurrence([bodyEl],query,occurrence);
+    if(found)land(found,raw);
+    setTimeout(function(){report(folioFindMessage(query,occurrence,!!found));},0);
+    return;
+  }
   if(DIAG)try{console.log('FOLIO-SEEKTO t='+raw);}catch(e){}
   var parts=raw.split(':'),isH=parts[0]==='h',f=parseFloat(isH?parts[3]:parts[2]);
   var ps=doc.querySelectorAll('p'),pi=parseInt(isH?parts[2]:parts[1],10);

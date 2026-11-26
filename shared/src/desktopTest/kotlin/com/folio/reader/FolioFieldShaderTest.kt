@@ -8,6 +8,7 @@ import com.folio.reader.ui.theme.FolioFieldKind
 import com.folio.reader.ui.theme.atmosphereFor
 import com.folio.reader.ui.theme.designedFieldFrameMs
 import com.folio.reader.ui.theme.designedFieldShader
+import com.folio.reader.ui.theme.displayName
 import com.folio.reader.ui.theme.fieldSpeed
 import com.folio.reader.ui.theme.folioDesignedFieldColors
 import com.folio.reader.ui.theme.oklabChroma
@@ -187,7 +188,11 @@ class FolioFieldShaderTest {
                         val percentile = chroma.getOrElse((chroma.size * 0.9).toInt()) { 0f }
                         val paletteChroma = colors.drop(1).maxOf { oklabChroma(it) }
                         report.append("$kind,${palette.id},$seconds,$active,$fraction,$difference,$percentile\n")
-                        if (fraction < 0.40 || difference < 16.0) {
+                        // A satin sheet keeps matte areas steady while a broad reflection travels.
+                        // Require visible change over at least a quarter of that surface; the
+                        // deforming fields still need forty percent. Both keep the same color-delta floor.
+                        val movingFraction = if (kind == FolioFieldKind.LiquidMetal) 0.25 else 0.40
+                        if (fraction < movingFraction || difference < 16.0) {
                             problems += "$kind/${palette.id} at ${seconds}s has weak one-second movement: $fraction/$difference"
                         }
                         if (percentile < paletteChroma * 0.25f) {
@@ -255,6 +260,32 @@ class FolioFieldShaderTest {
             graphics.dispose()
         }
         save(sheet, "orbit-comparison.png")
+    }
+
+    @Test
+    fun exportRefinedMaterialMotion() {
+        val materials=listOf(FolioFieldKind.Metaballs,FolioFieldKind.LiquidMetal,FolioFieldKind.Warp,FolioFieldKind.SmokeRing)
+        val effects=materials.map { RuntimeEffect.makeForShader(requireNotNull(it.designedFieldShader())) }
+        try {
+            for(palette in listOf(AppPalette.MAGENTA,AppPalette.PINK)) {
+                val output=File("build/visual-review/refined-materials/${palette.id}").apply { mkdirs() }
+                repeat(48) { index ->
+                    val sheet=BufferedImage(720,400,BufferedImage.TYPE_INT_RGB)
+                    val graphics=sheet.createGraphics()
+                    try {
+                        graphics.color=java.awt.Color(argb(palette.colors.background),true)
+                        graphics.fillRect(0,0,720,400)
+                        materials.forEachIndexed { column,kind ->
+                            graphics.drawImage(render(effects[column],colors(palette),
+                                index/8f*requireNotNull(kind.fieldSpeed()),180,372),column*180,28,null)
+                            graphics.color=java.awt.Color(argb(palette.colors.onSurface),true)
+                            graphics.drawString(kind.displayName(),column*180+8,18)
+                        }
+                    } finally { graphics.dispose() }
+                    ImageIO.write(sheet,"png",File(output,"frame-${index.toString().padStart(3,'0')}.png"))
+                }
+            }
+        } finally { effects.forEach { it.close() } }
     }
 
     private fun colors(palette: AppPalette, vibrancy: Float = 0.5f, orbit: Boolean = false): List<Color> {

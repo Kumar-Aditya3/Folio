@@ -32,6 +32,7 @@ import com.folio.reader.surfaces.ReadingNotifications
 import com.folio.reader.surfaces.ReadingReminderWorker
 import com.folio.reader.surfaces.ReadingSurfacePreferences
 import com.folio.reader.ui.components.*
+import com.folio.reader.ui.settings.SettingsLivePreview
 import com.folio.reader.ui.theme.*
 import com.folio.reader.work.EmbeddingBackfillScheduler
 import com.folio.reader.work.MangaUpdateScheduler
@@ -47,13 +48,15 @@ internal fun FirstRunSetup(navModel: FolioNavModelImpl, state: FirstRunState) {
         onBack = { state.moveTo(state.step.previous()) }, onFinish = state::finish) { step ->
         when (step) {
             FirstRunStep.Welcome -> {
-                SetupDescription("Your library stays yours. Read books, manga and documents, with optional on-device discovery and spoken pages.")
-                SetupDescription("Choose your appearance, Echoes model, voice model and notifications next. Every download is optional and shows its size before you start it.")
+                SettingsLivePreview(navModel.globalSettings, compact = true)
+                SetupDescription("Bring your books, manga and documents. Choose a page that feels right; add discovery, spoken pages and notifications only if you want them.")
             }
             FirstRunStep.Appearance -> FirstRunAppearance(navModel.globalSettings, navModel::updateSettings)
             FirstRunStep.Echoes -> FirstRunEchoes(navModel)
-            FirstRunStep.Narration -> NarrationPanel(navModel.graph.narration, null,
-                scrollable = false, showPlaybackSettings = false)
+            FirstRunStep.Narration -> {
+                SetupDescription("Optional download. Reading works without a voice model, and you can add one later.")
+                NarrationPanel(navModel.graph.narration, null, scrollable = false, showPlaybackSettings = false)
+            }
             FirstRunStep.Notifications -> FirstRunNotifications(navModel)
             FirstRunStep.Ready -> FirstRunSummary(navModel)
         }
@@ -67,10 +70,12 @@ internal fun FirstRunWizard(step: FirstRunStep, onNext: () -> Unit, onBack: () -
     FolioBackHandler(step != FirstRunStep.Welcome, onBack)
     BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = maxHeight)
-            .folioVeil(FolioShapes.card).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            FolioEyebrow("SETUP · ${step.ordinal + 1} / ${FirstRunStep.entries.size}")
-            if (step == FirstRunStep.Welcome) FolioLogoMark(Modifier.size(56.dp))
-            Text(step.title, style = FolioTheme.typography.headlineSmall, color = FolioTheme.colors.onSurface)
+            .folioPaper().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (step == FirstRunStep.Welcome) FolioLogoMark(Modifier.size(28.dp))
+                FolioEyebrow("Setup · ${step.ordinal + 1} of ${FirstRunStep.entries.size}")
+            }
+            Text(step.title, style = FolioTheme.typography.headlineMedium, color = FolioTheme.colors.onSurface)
             SetupDescription(step.introduction)
             FolioProgressBar((step.ordinal + 1f) / FirstRunStep.entries.size)
             key(step) {
@@ -80,13 +85,13 @@ internal fun FirstRunWizard(step: FirstRunStep, onNext: () -> Unit, onBack: () -
             FolioRule()
             FolioActionButton(if (step == FirstRunStep.Ready) onFinish else onNext, Modifier.fillMaxWidth()) {
                 Text(when (step) {
-                    FirstRunStep.Welcome -> "Choose my setup"
+                    FirstRunStep.Welcome -> "Choose appearance"
                     FirstRunStep.Ready -> "Start reading"
-                    else -> "Continue"
+                    else -> "Continue setup"
                 })
             }
             TextButton(if (step == FirstRunStep.Welcome) onFinish else onBack, Modifier.align(Alignment.CenterHorizontally)) {
-                Text(if (step == FirstRunStep.Welcome) "Use defaults" else "Back")
+                Text(if (step == FirstRunStep.Welcome) "Skip setup, use defaults" else "Back")
             }
         }
     }
@@ -97,6 +102,7 @@ internal fun FirstRunAppearance(settings: ReaderSettings, onSettingsChange: (Rea
     val dark = AppPalette.byId(settings.appThemeId).isDark
     val family = ThemePack.ALL.firstOrNull { settings.appThemeId in listOf(it.lightAppPaletteId, it.darkAppPaletteId) }
         ?: ThemePack.ALL.first()
+    SettingsLivePreview(settings, compact = true)
     Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf(false to "Light", true to "Dark").forEach { (value, label) ->
             FolioActionButton({ onSettingsChange(settings.copy(appThemeId = family.appPaletteId(value),
@@ -114,7 +120,7 @@ internal fun FirstRunAppearance(settings: ReaderSettings, onSettingsChange: (Rea
                 themeId = pack.readerThemeId(dark), customTheme = null, customAppTheme = null))
         }
     }
-    SetupDescription("More theme families, fonts and glass treatments are available in Settings → Themes & appearance.")
+    SetupDescription("This is your book page preview. More themes, fonts and glass treatments are in More > Themes.")
 }
 
 @Composable
@@ -224,6 +230,7 @@ private fun FirstRunSummary(navModel: FolioNavModelImpl) {
     val model by navModel.graph.modelSelection.model.collectAsState()
     val echoes by navModel.graph.modelDownloader.state(model).collectAsState()
     val narration by navModel.graph.narration.pack.collectAsState()
+    SettingsLivePreview(settings, compact = true)
     SetupDescription("Appearance · ${AppPalette.byId(settings.appThemeId).label}")
     SetupDescription("Echoes · " + when {
         !settings.semanticDiscovery -> "Off"
@@ -233,7 +240,7 @@ private fun FirstRunSummary(navModel: FolioNavModelImpl) {
     })
     SetupDescription("Read aloud · " + if (narration.phase == VoicePackPhase.Installed) "Voice model installed" else "Add a voice model later")
     SetupDescription("Notifications · " + if (ReadingNotifications.allowed(LocalContext.current)) "Allowed" else "Off")
-    SetupDescription("Use + in your library to import your first book, manga or document. Folder scanning is available in Settings → Library scan.")
+    SetupDescription("Use + in Books or Documents to import a file. Find manga through Browse and its extensions. Automatic imports are in More > Library scanning.")
 }
 
 @Composable

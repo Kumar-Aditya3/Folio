@@ -7,6 +7,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -36,9 +38,10 @@ class DocumentWorkspaceInteractionTest {
                     pageCount = 5, preview = preview))
                 var cancels = 0
                 var reads = 0
+                var workspaceDismisses = 0
                 val scene = ImageComposeScene(393, 852) {
                     FolioTheme.MaterialTheme(darkTheme = true) {
-                        DocumentReaderWorkspace(ReaderTool.Pages, state, {}, {}, {}, {},
+                        DocumentReaderWorkspace(ReaderTool.Pages, state, {}, { workspaceDismisses++ }, {}, {},
                             onCancelPreview = { cancels++; state = state.copy(preview = null) },
                             onReadHere = { reads++ }, onRemoveBookmark = {}, settings = DocumentSettings(),
                             onSettingsChange = {}, onOpenFullSettings = {}, globalSettings = ReaderSettings(),
@@ -64,9 +67,41 @@ class DocumentWorkspaceInteractionTest {
                     click("Read here")
                     assertEquals(1, reads)
                     assertEquals(1, cancels)
+                    state = state.copy(preview = preview)
+                    render()
+                    scene.sendPointerEvent(PointerEventType.Press, Offset(4f, 4f))
+                    scene.sendPointerEvent(PointerEventType.Release, Offset(4f, 4f))
+                    render()
+                    assertEquals(2, cancels, "Outside dismissal must first cancel the preview")
+                    assertEquals(0, workspaceDismisses, "Outside tap unwound two levels")
+                    assertEquals(1, reads, "Outside dismissal committed a preview")
                 } finally { scene.close() }
             } catch (error: Throwable) { failure = error }
         }
         failure?.let { throw it }
+    }
+
+    @Test fun documentToolsExposeOnlyTheirImplementedCapabilities() = SwingUtilities.invokeAndWait {
+        for (pdf in listOf(false, true)) {
+            val state = DocumentReaderState(document = Document("doc", "Document", if (pdf) "doc.pdf" else "doc.docx",
+                if (pdf) DocumentFormat.PDF else DocumentFormat.DOCX, if (pdf) "application/pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "hash", 10))
+            val scene = ImageComposeScene(393, 852) {
+                FolioTheme.MaterialTheme(darkTheme = true) {
+                    DocumentReaderWorkspace(ReaderTool.Settings, state, {}, {}, {}, {},
+                        onCancelPreview = {}, onReadHere = {}, onRemoveBookmark = {},
+                        settings = DocumentSettings(), onSettingsChange = {}, onOpenFullSettings = {},
+                        globalSettings = ReaderSettings(), onMode = {}, onRotate = {}, onResetZoom = {})
+                }
+            }
+            try {
+                repeat(10) { Snapshot.sendApplyNotifications(); scene.render(it * 100_000_000L).close() }
+                val labels = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
+                    .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+                assertEquals(!pdf, "Text size" in labels)
+                assertEquals(pdf, "Reset zoom" in labels)
+                assertFalse("Highlight" in labels, "Document settings offered a disconnected annotation control")
+                assertTrue(labels.any { it.contains("not available") })
+            } finally { scene.close() }
+        }
     }
 }

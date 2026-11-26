@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import com.folio.reader.model.ReadingPosition
 import com.folio.reader.ui.components.FolioDialog
 import com.folio.reader.ui.theme.FolioTheme
+import com.folio.reader.ui.theme.readerPanelVeilAlpha
+import com.folio.reader.ui.reader.ReaderToolDisclosure
+import com.folio.reader.ui.reader.readerWorkspaceFill
 
 val LocalNarrationController = staticCompositionLocalOf<NarrationController?> { null }
 
@@ -84,14 +87,23 @@ fun NarrationPanel(controller: NarrationController, position: ReadingPosition?, 
     var wifiOnly by remember { mutableStateOf(true) }
     var remove by remember { mutableStateOf(false) }
     var replace by remember { mutableStateOf(false) }
+    var manageVoice by remember { mutableStateOf(false) }
+    val installed = pack.phase == VoicePackPhase.Installed && configuration.narratorReady
     fun begin() {
         if (position == null) return
         if (state.hasBook && state.bookId != position.bookId) replace = true else controller.start(position)
     }
     val body = if (scrollable) modifier.fillMaxSize().verticalScroll(rememberScrollState()) else modifier.fillMaxWidth()
-    Column(body.padding(20.dp),
+    Column(body.padding(20.dp).padding(bottom = if (scrollable) com.folio.reader.ui.reader.readerImeBottomPadding() else 0.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("English narration", style = FolioTheme.typography.titleLarge, color = FolioTheme.colors.onSurface)
+        if (installed) {
+            NarrationPlayback(controller, position, ::begin)
+            TextButton(onClick = { manageVoice = !manageVoice }) {
+                Text(if (manageVoice) "Hide voice setup" else "Voice & model settings")
+            }
+        }
+        if (!installed || manageVoice) {
+        Text("English narration", style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
         Text("Read this book aloud, entirely on your device. Listening counts toward your daily goal and streak.",
             style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)
         Text("Soundscapes pause during narration.",style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
@@ -202,45 +214,12 @@ fun NarrationPanel(controller: NarrationController, position: ReadingPosition?, 
             }
             VoicePackPhase.Removing -> Text("Removing voice pack",color = FolioTheme.colors.onSurfaceVariant)
             VoicePackPhase.Installed -> {
-                if (state.hasBook) {
-                    NarrationTransport(controller, {}, showStop = true)
-                    if (!state.followText && state.bookId == position?.bookId) TextButton(onClick = { controller.setFollowText(true) }) { Text("Return to narration") }
-                    if (state.phase in setOf(NarrationPhase.Paused,NarrationPhase.Interrupted)) TextButton(onClick = controller::stop) { Text("Stop and continue reading") }
-                    if (state.chapterTitle.isNotEmpty()) Text(state.chapterTitle,style = FolioTheme.typography.labelMedium,
-                        color = FolioTheme.colors.onSurfaceVariant)
-                    if (state.passage.isNotEmpty()) Text(state.passage,style = FolioTheme.typography.bodyMedium,
-                        color = FolioTheme.colors.onSurface, maxLines = 6, overflow = TextOverflow.Ellipsis)
-                    state.error?.let { Text(it,color = FolioTheme.colors.error) }
-                }
-                if (position != null) Button(onClick = ::begin, enabled = !configuration.changing && configuration.narratorReady) {
-                    Text(if (state.hasBook) "Listen from this page" else "Listen from here")
-                }
-                if (state.hasBook) {
-                    var speed by remember(state.speed) { mutableFloatStateOf(state.speed) }
-                    Text("Speed · ${state.speed}×",style = FolioTheme.typography.titleMedium,color = FolioTheme.colors.onSurface)
-                    Slider(speed,{ speed = it },valueRange = .75f..2f,steps = 4,
-                        onValueChangeFinished = { controller.setSpeed(speed); speed = controller.state.value.speed })
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(state.followText,controller::setFollowText)
-                        Text("Follow text",Modifier.padding(start = 12.dp),color = FolioTheme.colors.onSurface)
-                    }
-                    Text("Touching the page pauses text following. Playback continues.",
-                        style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
-                    Text("Sleep timer",style = FolioTheme.typography.titleMedium,color = FolioTheme.colors.onSurface)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(15,30,60).forEach { minutes -> TextButton(onClick = { controller.setSleepTimer(minutes) }) { Text("$minutes min") } }
-                        TextButton(onClick = { controller.setSleepTimer(null,true) }) { Text("End of chapter") }
-                        if (state.sleepDeadlineMs != null || state.stopAtChapterEnd)
-                            TextButton(onClick = { controller.setSleepTimer(null) }) { Text("Turn off") }
-                    }
-                    if (state.sleepDeadlineMs != null || state.stopAtChapterEnd) Text(
-                        if (state.stopAtChapterEnd) "Pauses at the end of this chapter" else "Sleep timer is on",
-                        style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
-                }
                 TextButton(onClick = { remove = true }) { Text(if (state.hasBook) "Stop and remove voice pack" else "Remove voice pack") }
             }
         }
+        }
         if (!showPlaybackSettings) return@Column
+        ReaderToolDisclosure("Playback options", "Delivery, pronunciation and saved audio") {
         Text("Delivery",style = FolioTheme.typography.titleMedium,color = FolioTheme.colors.onSurface)
         NarrationToggle("Paragraph phrasing",options.paragraphPhrasing) { controller.setOptions(options.copy(paragraphPhrasing = it)) }
         NarrationToggle("Pauses for book structure",options.structuralPauses) { controller.setOptions(options.copy(structuralPauses = it)) }
@@ -268,16 +247,58 @@ fun NarrationPanel(controller: NarrationController, position: ReadingPosition?, 
         storage.message?.let { Text(it,style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant) }
         Text("${storage.bytes / 1_000_000} MB saved",style = FolioTheme.typography.labelSmall,color = FolioTheme.colors.onSurfaceVariant)
         if (storage.bytes > 0) TextButton(onClick = controller::clearAudioCache) { Text("Clear saved audio") }
+        }
     }
-    if (remove) FolioDialog(true,{ remove = false },title = "Remove ${model.label}?") {
+    if (remove) FolioDialog(true,{ remove = false },title = "Remove ${model.label}?", readerMaterial = true,
+        fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha)) {
         Text("The selected voice pack will be removed. Your book and listening progress stay saved.",color = FolioTheme.colors.onSurface)
         FlowRow(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) { TextButton(onClick = { remove = false }) { Text("Cancel") }
             TextButton(onClick = { remove = false; controller.removePack() }) { Text("Remove") } }
     }
-    if (replace) FolioDialog(true,{ replace = false },title = "Switch narration?") {
+    if (replace) FolioDialog(true,{ replace = false },title = "Switch narration?", readerMaterial = true,
+        fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha)) {
         Text("Stop listening to ${state.title} and start this book?",color = FolioTheme.colors.onSurface)
         FlowRow(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) { TextButton(onClick = { replace = false }) { Text("Keep listening") }
             TextButton(onClick = { replace = false; position?.let(controller::start) }) { Text("Switch book") } }
+    }
+}
+
+@Composable
+private fun NarrationPlayback(controller: NarrationController, position: ReadingPosition?, onBegin: () -> Unit) {
+    val state by controller.state.collectAsState()
+    val configuration by controller.configuration.collectAsState()
+    if (state.hasBook) {
+        NarrationTransport(controller, {}, showStop = true)
+        if (!state.followText && state.bookId == position?.bookId) TextButton(onClick = { controller.setFollowText(true) }) { Text("Return to narration") }
+        if (state.phase in setOf(NarrationPhase.Paused, NarrationPhase.Interrupted)) TextButton(onClick = controller::stop) { Text("Stop and continue reading") }
+        if (state.chapterTitle.isNotEmpty()) Text(state.chapterTitle, style = FolioTheme.typography.labelMedium,
+            color = FolioTheme.colors.onSurfaceVariant)
+        if (state.passage.isNotEmpty()) Text(state.passage, style = FolioTheme.typography.bodyMedium,
+            color = FolioTheme.colors.onSurface, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        state.error?.let { Text(it, color = FolioTheme.colors.error) }
+    }
+    if (position != null) Button(onClick = onBegin, enabled = !configuration.changing && configuration.narratorReady) {
+        Text(if (state.hasBook) "Listen from this page" else "Listen from here")
+    }
+    Text("On-device narration. Soundscapes pause while listening.",
+        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+    if (state.hasBook) {
+        var speed by remember(state.speed) { mutableFloatStateOf(state.speed) }
+        Text("Speed · ${state.speed}×", style = FolioTheme.typography.labelLarge, color = FolioTheme.colors.onSurface)
+        Slider(speed, { speed = it }, valueRange = .75f..2f, steps = 4,
+            onValueChangeFinished = { controller.setSpeed(speed); speed = controller.state.value.speed })
+        NarrationToggle("Follow text", state.followText, controller::setFollowText)
+        Text("Touching the page pauses text following. Playback continues.",
+            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+        ReaderToolDisclosure("Sleep timer", if (state.stopAtChapterEnd) "End of this chapter"
+            else if (state.sleepDeadlineMs != null) "Timer is on" else "Off") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(15, 30, 60).forEach { minutes -> TextButton(onClick = { controller.setSleepTimer(minutes) }) { Text("$minutes min") } }
+                TextButton(onClick = { controller.setSleepTimer(null, true) }) { Text("End of chapter") }
+                if (state.sleepDeadlineMs != null || state.stopAtChapterEnd)
+                    TextButton(onClick = { controller.setSleepTimer(null) }) { Text("Turn off") }
+            }
+        }
     }
 }
 

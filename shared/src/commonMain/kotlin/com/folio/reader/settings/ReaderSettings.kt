@@ -157,6 +157,8 @@ data class ReaderSettings(
      * effect — it never adds glass, and it does nothing on a device that cannot blur.
      */
     val minimalLiquidGlass: Boolean = false,
+    /** Coordinated optional materials; switching off retains every authored adjustment. */
+    val materials: MaterialPreferences = MaterialPreferences(),
     /**
      * Render the app's window outside sRGB. Cover art, manga pages and inline EPUB
      * art routinely carry a Display-P3 or Adobe-RGB profile: the decoder preserves

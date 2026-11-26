@@ -2,9 +2,11 @@ package com.folio.reader.ui.tags
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,53 +14,66 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folio.reader.model.Book
 import com.folio.reader.model.Highlight
 import com.folio.reader.model.Tag
 import com.folio.reader.ui.components.EmptyState
+import com.folio.reader.ui.components.FolioBackHandler
+import com.folio.reader.ui.components.FolioEyebrow
+import com.folio.reader.ui.components.FolioMenu
+import com.folio.reader.ui.components.FolioRule
+import com.folio.reader.ui.components.LoadingPlaceholder
 import com.folio.reader.ui.components.FolioHeaderState
 import com.folio.reader.ui.components.FolioTopBar
 import com.folio.reader.ui.components.folioBackdropSource
-import com.folio.reader.ui.components.folioVeil
 import com.folio.reader.ui.components.rememberFolioHeaderState
 import com.folio.reader.ui.components.folioPageWash
-import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.folioBarTopInset
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class TagCount(
     val tag: Tag,
@@ -88,13 +103,16 @@ class TagManagerViewModel(
     private val getHighlightsForTag: suspend (tagId: String) -> List<Highlight>,
     private val getBook: suspend (String) -> Book?
 ) {
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     private val _tags = MutableStateFlow<List<TagCount>>(emptyList())
+    private val _loading = MutableStateFlow(true)
+    val loading: kotlinx.coroutines.flow.StateFlow<Boolean> = _loading
 
     init {
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             _tags.value = loadTags()
+            _loading.value = false
         }
     }
 
@@ -108,6 +126,8 @@ class TagManagerViewModel(
     }
 
     val tags: kotlinx.coroutines.flow.StateFlow<List<TagCount>> = _tags
+
+    fun close() = scope.cancel()
 
     fun refresh() {
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -138,9 +158,10 @@ class TagManagerViewModel(
         }
     }
 
-    fun renameTag(tag: Tag, newName: String, onDone: () -> Unit = {}) {
+    fun editTag(tag: Tag, newName: String, color: Int?, onDone: () -> Unit = {}) {
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            updateTag(tag.copy(name = newName.trim()))
+            // Name and colour are one editor transaction, not racing writes of the old tag.
+            updateTag(tag.copy(name = newName.trim(), color = color))
             refresh()
             onDone()
         }
@@ -178,17 +199,23 @@ fun TagManagerScreen(
         scope.launch { snackbarHostState.showSnackbar(message) }
     }
     val tags by viewModel.tags.collectAsState()
-    var selectedTagId by remember { mutableStateOf<String?>(null) }
+    val loading by viewModel.loading.collectAsState()
+    var selectedTagId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTagDetail by remember { mutableStateOf<TagDetailItem?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf<Tag?>(null) }
     var showDeleteDialog by remember { mutableStateOf<Tag?>(null) }
     var showColorPickerFor by remember { mutableStateOf<Tag?>(null) }
 
-    androidx.compose.runtime.LaunchedEffect(selectedTagId) {
-        selectedTagDetail = null
+    DisposableEffect(viewModel) { onDispose { viewModel.close() } }
+    val closeDetail: () -> Unit = { selectedTagId = null; selectedTagDetail = null }
+    FolioBackHandler(enabled = selectedTagId != null, onBack = closeDetail)
+
+    androidx.compose.runtime.LaunchedEffect(selectedTagId, tags) {
+        if (selectedTagDetail?.tag?.id != selectedTagId) selectedTagDetail = null
         selectedTagId?.let { id ->
-            selectedTagDetail = viewModel.loadTagDetail(id)
+            selectedTagDetail = withContext(kotlinx.coroutines.Dispatchers.IO) { viewModel.loadTagDetail(id) }
+            if (selectedTagDetail == null) selectedTagId = null
         }
     }
 
@@ -202,10 +229,15 @@ fun TagManagerScreen(
     // built a FolioHeaderState, so `collapse` sat at 0 and the bar could never earn its
     // scrolled glass either.
     val headerState = rememberFolioHeaderState()
+    val tagListState = rememberLazyListState()
+    androidx.compose.runtime.LaunchedEffect(selectedTagId) { headerState.reset() }
     val topInset = folioBarTopInset()
 
     Box(Modifier.fillMaxSize()) {
         when {
+            loading || (selectedTagId != null && selectedTagDetail == null) -> Box(
+                Modifier.fillMaxSize().padding(top = topInset), contentAlignment = Alignment.Center,
+            ) { LoadingPlaceholder() }
             selectedTagDetail != null -> TagDetailView(
                 detail = selectedTagDetail!!,
                 topInset = topInset,
@@ -215,6 +247,7 @@ fun TagManagerScreen(
             )
             else -> TagListView(
                 tags = tags,
+                listState = tagListState,
                 topInset = topInset,
                 headerState = headerState,
                 onTagClick = { tagCount ->
@@ -236,21 +269,13 @@ fun TagManagerScreen(
         // Last, so it is on top of the list that passes under its glass.
         val detail = selectedTagDetail
         FolioTopBar(
-            title = if (detail != null) "Tag Details" else "Tags",
+            title = if (selectedTagId != null) "Tag index" else "Tags",
             collapse = headerState.collapse,
             modifier = Modifier.align(Alignment.TopCenter),
             navigationIcon = {
-                if (detail != null) {
-                    IconButton(onClick = {
-                        selectedTagId = null
-                        selectedTagDetail = null
-                    }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Back")
-                    }
-                } else {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
+                IconButton(onClick = if (selectedTagId != null) closeDetail else onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = if (selectedTagId != null) "Back to tags" else "Back")
                 }
             },
             actions = {
@@ -260,10 +285,11 @@ fun TagManagerScreen(
                     }
                 } else {
                     val tag = detail.tag
-                    IconButton(onClick = { showColorPickerFor = tag }) {
+                    IconButton(onClick = { showColorPickerFor = tag },
+                        modifier = Modifier.semantics { contentDescription = "Change tag color" }) {
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(14.dp)
                                 .background(
                                     tag.color?.let { Color(it) } ?: FolioTheme.colors.accentAnnotation,
                                     CircleShape
@@ -271,7 +297,7 @@ fun TagManagerScreen(
                         )
                     }
                     IconButton(onClick = { showEditDialog = tag }) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Rename")
+                        Icon(Icons.Filled.Edit, contentDescription = "Edit label")
                     }
                     IconButton(onClick = { showDeleteDialog = tag }) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete")
@@ -296,14 +322,11 @@ fun TagManagerScreen(
 
     showEditDialog?.let { tag ->
         TagEditDialog(
-            title = "Rename Tag",
+            title = "Edit Tag",
             initialName = tag.name,
-            initialColor = tag.color ?: TagPresetColors[0],
+            initialColor = tag.color,
             onConfirm = { name, color ->
-                viewModel.renameTag(tag, name) { notify("Tag renamed") }
-                if (color != tag.color) {
-                    viewModel.changeTagColor(tag, color)
-                }
+                viewModel.editTag(tag, name, color) { notify("Tag updated") }
                 showEditDialog = null
             },
             onDismiss = { showEditDialog = null }
@@ -329,13 +352,7 @@ fun TagManagerScreen(
         ColorPickerDialog(
             currentColor = tag.color,
             onColorSelected = { color ->
-                viewModel.changeTagColor(tag, color) {
-                    scope.launch {
-                        selectedTagId?.let { id ->
-                            selectedTagDetail = viewModel.loadTagDetail(id)
-                        }
-                    }
-                }
+                viewModel.changeTagColor(tag, color)
                 showColorPickerFor = null
             },
             onDismiss = { showColorPickerFor = null }
@@ -346,6 +363,7 @@ fun TagManagerScreen(
 @Composable
 private fun TagListView(
     tags: List<TagCount>,
+    listState: LazyListState,
     topInset: Dp,
     headerState: FolioHeaderState,
     onTagClick: (TagCount) -> Unit,
@@ -353,6 +371,10 @@ private fun TagListView(
     onEditClick: (TagCount) -> Unit,
     onDeleteClick: (TagCount) -> Unit
 ) {
+    val groups = remember(tags) {
+        tags.sortedWith(compareBy<TagCount> { it.tag.name.lowercase() }.thenBy { it.tag.id })
+            .groupBy { it.tag.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "#" }
+    }
     if (tags.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize().padding(top = topInset),
@@ -366,6 +388,7 @@ private fun TagListView(
         }
     } else {
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(
                 start = FolioTokens.gutter,
                 end = FolioTokens.gutter,
@@ -378,15 +401,26 @@ private fun TagListView(
                 .nestedScroll(headerState.nestedScrollConnection)
                 .folioBackdropSource().folioPageWash()
         ) {
-            items(tags, key = { it.tag.id }) { tagCount ->
-                TagListItem(
-                    tagCount = tagCount,
-                    modifier = Modifier.animateItem(),
-                    onClick = { onTagClick(tagCount) },
-                    onLongClick = { onTagLongClick(tagCount) },
-                    onEditClick = { onEditClick(tagCount) },
-                    onDeleteClick = { onDeleteClick(tagCount) }
-                )
+            item(key = "tag-scope") {
+                Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FolioEyebrow("Books & highlights")
+                    Text("An index of your labels. Manga assignments are managed in series details and are not counted here.",
+                        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                }
+            }
+            groups.forEach { (letter, entries) ->
+                item(key = "tag-letter:$letter") {
+                    FolioEyebrow(letter, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+                }
+                items(entries, key = { "tag:${it.tag.id}" }) { tagCount ->
+                    TagListItem(
+                        tagCount = tagCount,
+                        onClick = { onTagClick(tagCount) },
+                        onLongClick = { onTagLongClick(tagCount) },
+                        onEditClick = { onEditClick(tagCount) },
+                        onDeleteClick = { onDeleteClick(tagCount) }
+                    )
+                }
             }
         }
     }
@@ -406,60 +440,36 @@ private fun TagListItem(
     // §12.3: an uncoloured tag falls back to the annotation hue — tags are
     // reader labels, kin to highlights, so they share accentAnnotation.
     val tagColor = tag.color?.let { Color(it) } ?: FolioTheme.colors.accentAnnotation
-    ListItem(
-        // A glass row like the rest of the app: the folioVeil carries the fill, rim
-        // and sheen; the ListItem's own Material container is made transparent so it
-        // no longer paints an opaque bar over the glass.
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = modifier
-            .fillMaxWidth()
-            .folioVeil(
-                FolioShapes.card,
-                tier = com.folio.reader.ui.theme.FolioGlassTier.InFlow,
-            )
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            ),
-        leadingContent = {
-            // A clean colour disc is the tag's identity. The old inner square was a
-            // hardcoded Color.White@0.3 that read as a placeholder glitch on the disc.
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(tagColor, CircleShape)
-            )
-        },
-        headlineContent = {
-            Text(
-                text = tag.name,
-                style = FolioTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-        },
-        supportingContent = {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    var menuOpen by remember { mutableStateOf(false) }
+    var anchor by remember { mutableStateOf<Rect?>(null) }
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(Modifier.size(12.dp).background(tagColor, CircleShape)
+                .border(1.dp, FolioTheme.colors.outline.copy(alpha = .4f), CircleShape))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(tag.name, style = FolioTheme.typography.titleMedium,
+                    color = FolioTheme.colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "${tagCount.bookCount} book${if (tagCount.bookCount != 1) "s" else ""}",
-                    style = FolioTheme.typography.bodySmall,
-                    color = FolioTheme.colors.onSurfaceVariant
-                )
-                Text(
-                    "${tagCount.highlightCount} highlight${if (tagCount.highlightCount != 1) "s" else ""}",
+                    "${tagCount.bookCount} book${if (tagCount.bookCount != 1) "s" else ""} · " +
+                        "${tagCount.highlightCount} highlight${if (tagCount.highlightCount != 1) "s" else ""}",
                     style = FolioTheme.typography.bodySmall,
                     color = FolioTheme.colors.onSurfaceVariant
                 )
             }
-        },
-        trailingContent = {
-            Row {
-                IconButton(onClick = onEditClick) {
-                    Icon(Icons.Filled.Edit, contentDescription = "Rename")
+            Box {
+                IconButton(onClick = { menuOpen = true },
+                    modifier = Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Actions for ${tag.name}")
                 }
-                IconButton(onClick = onDeleteClick) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Delete")
+                FolioMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, anchor = anchor) {
+                    DropdownMenuItem(text = { Text("Edit label") }, onClick = { menuOpen = false; onEditClick() })
+                    DropdownMenuItem(text = { Text("Change color") }, onClick = { menuOpen = false; onLongClick() })
+                    DropdownMenuItem(text = { Text("Delete tag") }, onClick = { menuOpen = false; onDeleteClick() })
                 }
             }
         }
-    )
+        FolioRule()
+    }
 }

@@ -334,6 +334,7 @@ function seekMiss(t){try{document.title='folio-seekmiss:'+(++nonce)+':'+encodeUR
 // Target grammar: "c:<chapterId>|<rest>" scopes the lookup to one section;
 // <rest> is the usual "h:<markId>[:<para>[:<frac>]]" or "p:<para>[:<frac>]".
 // Returns {el}, {frac} or null — null means MISS, and a miss must never move the reader.
+${ReaderFindDom.js}
 function seekResolve(t){
   var str=String(t),scope=null,scoped=false,rest=str;
   if(str.indexOf('c:')===0){
@@ -343,6 +344,14 @@ function seekResolve(t){
   // A scope that names no section on screen is a miss. Numbering the whole window instead is
   // what put a jump "a few chapters behind": the ordinal is relative to one chapter.
   if(scoped&&!scope)return null;
+  if(rest.indexOf('q:')===0){
+    var findRoot=scope?contentRoot(scope):contentRoot(visibleSection());
+    if(!findRoot&&scoped)return null;
+    if(!findRoot)findRoot=document.body;
+    var sep=rest.indexOf(':',2),occurrence=parseInt(rest.substring(2,sep),10)||0;
+    var found=folioFindOccurrence([findRoot],rest.substring(sep+1),occurrence);
+    return found?{el:found}:null;
+  }
   var parts=rest.split(':'),isH=parts[0]==='h',el=null;
   if(parts[0]==='n'){
     var nr=scope?[contentRoot(scope)]:folioRoots();
@@ -375,6 +384,8 @@ function seekResolve(t){
 }
 window.__folioSeekTo=function(t){
   var r=seekResolve(t);
+  var raw=String(t);if(raw.indexOf('c:')===0)raw=raw.substring(raw.indexOf('|')+1);
+  if(raw.indexOf('q:')===0){var sep=raw.indexOf(':',2),occurrence=parseInt(raw.substring(2,sep),10)||0,query=raw.substring(sep+1);setTimeout(function(){document.title=folioFindMessage(query,occurrence,!!r);},0);if(!r)return;}
   if(!r){seekMiss(t);return;}
   if(r.frac!==undefined){window.__folioSeek(r.frac);return;}
   if(r.clamped)seekMiss(t);

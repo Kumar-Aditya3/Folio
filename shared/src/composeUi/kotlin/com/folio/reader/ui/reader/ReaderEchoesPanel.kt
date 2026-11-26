@@ -24,10 +24,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,9 +61,7 @@ internal fun EchoesPanel(
     onDismiss: () -> Unit,
     onOpenEcho: (bookId: String, spineIndex: Int?, fraction: Float?) -> Unit,
 ) {
-    val panelShape = rememberFolioSheetMorphShape(
-        RoundedCornerShape(topStart = FolioTokens.radiusSheetSweep, bottomStart = FolioTokens.radiusSheetSweep)
-    )
+    var inspected by remember(state) { mutableStateOf<EchoHit?>(null) }
     Column(
         modifier = Modifier
             .readerPanelBody()
@@ -90,6 +94,16 @@ internal fun EchoesPanel(
         HorizontalDivider(color = FolioTheme.colors.outlineVariant)
         }
 
+        if (state is EchoesState.Results && state.sourceText.isNotBlank()) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReaderLocationLabel("YOUR SOURCE PASSAGE")
+                Text(state.sourceText, style = FolioTheme.typography.bodyMedium,
+                    color = FolioTheme.colors.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            HorizontalDivider(color = FolioTheme.colors.outlineVariant)
+        }
+
         when (state) {
             is EchoesState.Loading -> Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.TopCenter) {
                 CircularProgressIndicator(modifier = Modifier.size(28.dp))
@@ -112,19 +126,29 @@ internal fun EchoesPanel(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (state.sourceText.isNotBlank()) item(key = "source-passage") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)) {
-                        Text("FROM YOUR SELECTION", style = FolioTheme.typography.labelSmall,
-                            color = FolioTheme.colors.accentAnnotation)
-                        Text(state.sourceText, style = FolioTheme.typography.bodyMedium,
-                            color = FolioTheme.colors.onSurfaceVariant, maxLines = 3,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
-                        Text("Follow a passage · Back returns to your reading", style = FolioTheme.typography.labelSmall,
-                            color = FolioTheme.colors.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
-                    }
-                }
                 itemsIndexed(state.hits, key = { i, hit -> hit.chunkId ?: "${hit.bookId}:${hit.charStart}:$i" }) { _, hit ->
-                    EchoFragmentCard(hit = hit, onOpenEcho = onOpenEcho)
+                    EchoFragmentCard(hit = hit, onInspect = { inspected = it })
+                }
+            }
+        }
+    }
+    inspected?.let { hit ->
+        com.folio.reader.ui.components.FolioDialog(true, { inspected = null }, title = "Related passage",
+            readerMaterial = true, fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(hit.bookTitle.ifBlank { "Untitled" }, style = FolioTheme.typography.titleSmall,
+                    color = FolioTheme.colors.onSurface)
+                if (hit.spineIndex >= 0) ReaderLocationLabel("CHAPTER ${hit.spineIndex + 1}")
+                Text(hit.snippet, style = FolioTheme.typography.bodyLarge, color = FolioTheme.colors.onSurface)
+                Text("Inspecting this excerpt does not move your reading place.", style = FolioTheme.typography.bodySmall,
+                    color = FolioTheme.colors.onSurfaceVariant)
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { inspected = null }) { Text("Back to echoes") }
+                    TextButton(onClick = {
+                        inspected = null
+                        onOpenEcho(hit.bookId, hit.spineIndex.takeIf { it >= 0 }, hit.chapterFraction.takeIf { it >= 0f })
+                    }) { Text("Read in book") }
                 }
             }
         }
@@ -135,7 +159,7 @@ internal fun EchoesPanel(
 @Composable
 private fun EchoFragmentCard(
     hit: EchoHit,
-    onOpenEcho: (bookId: String, spineIndex: Int?, fraction: Float?) -> Unit,
+    onInspect: (EchoHit) -> Unit,
 ) {
     val accent = FolioTheme.colors.accentAnnotation
     // Resonance → presence. The floor is MIN_SIMILARITY (0.35); map the useful band to a gentle
@@ -143,8 +167,8 @@ private fun EchoFragmentCard(
     // strong echo is clearly more present than a faint one, and edged with a resonance-tied
     // accent hairline that firms up the fragment's coast.
     val resonance = ((hit.score - 0.35f) / 0.35f).coerceIn(0f, 1f)
-    val fillAlpha = 0.08f + resonance * 0.24f
-    val hairlineAlpha = 0.22f + resonance * 0.30f
+    val fillAlpha = 0.03f + resonance * 0.05f
+    val hairlineAlpha = 0.12f + resonance * 0.12f
     val shape = RoundedCornerShape(FolioTokens.radiusControl)
     Row(
         modifier = Modifier
@@ -152,9 +176,7 @@ private fun EchoFragmentCard(
             .clip(shape)
             .background(accent.copy(alpha = fillAlpha), shape)
             .border(1.dp, accent.copy(alpha = hairlineAlpha), shape)
-            .clickable {
-                onOpenEcho(hit.bookId, hit.spineIndex.takeIf { it >= 0 }, hit.chapterFraction.takeIf { it >= 0f })
-            }
+            .clickable(role = Role.Button, onClickLabel = "Inspect related passage") { onInspect(hit) }
             .padding(vertical = 12.dp, horizontal = 12.dp),
     ) {
         // The fragment's ragged coast: a short accent bar down the leading edge.
@@ -168,6 +190,8 @@ private fun EchoFragmentCard(
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
+            Text("Inspect passage", style = FolioTheme.typography.labelMedium,
+                color = FolioTheme.colors.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(6.dp))
             Text(
                 text = hit.bookTitle.ifBlank { "Untitled" },

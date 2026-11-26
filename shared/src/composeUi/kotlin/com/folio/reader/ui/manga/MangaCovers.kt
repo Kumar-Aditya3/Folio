@@ -43,6 +43,7 @@ import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.atmosphere
 import com.folio.reader.ui.theme.lampColor
+import com.folio.reader.ui.theme.studioLightSource
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
@@ -204,8 +205,10 @@ fun MangaCover(
         failed = bitmap == null
     }
     val colors = FolioTheme.colors
+    val materialLight = if (com.folio.reader.ui.theme.LocalMaterialPreferences.current.enabled)
+        com.folio.reader.ui.components.rememberMaterialCoverLight("manga:$sourceId:$thumbnailUrl:$coverPath", bitmap) else null
     Box(
-        modifier = modifier.background(colors.surfaceVariant),
+        modifier = modifier.studioLightSource(materialLight).background(colors.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
         when {

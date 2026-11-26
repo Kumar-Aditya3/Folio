@@ -89,6 +89,40 @@ class RevolvingShelfTest {
     }
 
     @Test
+    fun aRefreshKeepsTheChosenCoverEvenWhenRecentItemsMoveAheadOfIt() {
+        val items = (0..4).map { ReadingNowItem(HomeItemKind.BOOK, "$it", "Item $it", "", .2f) }
+        val chosen = items.last()
+        val shelf = revolvingShelfItems(items, chosen.shelfKey())
+        assertEquals(listOf(items[0], items[1], chosen), shelf)
+        assertEquals(items.take(3), revolvingShelfItems(items, "BOOK:removed"))
+        assertEquals(items.take(3), revolvingShelfItems(items, items[1].shelfKey()))
+    }
+
+    @Test
+    fun captionSelectionCommitsOnlyAfterDragAndSettle() {
+        val clock = BroadcastFrameClock()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + clock)
+        val state = RevolvingShelfState(3, 0, scope)
+        val spec = motionProfile(MotionKey.ReadingShelfTurn)
+        try {
+            state.beginDrag()
+            state.dragBy(.75f)
+            assertEquals(1, state.selectedIndex)
+            assertEquals(0, state.settledIndex)
+            state.dragBy(1f)
+            assertEquals(2, state.selectedIndex)
+            assertEquals(0, state.settledIndex)
+            state.release(0f, spec, true)
+            assertEquals(0, state.settledIndex)
+            repeat(120) { clock.sendFrame((it + 1) * 16_666_667L) }
+            assertFalse(state.moving)
+            assertEquals(2, state.settledIndex)
+            state.step(1, spec, false)
+            assertEquals(0, state.settledIndex)
+        } finally { scope.cancel() }
+    }
+
+    @Test
     fun rapidTurnsAccumulateAndANewDragCancelsTheOldAnimation() {
         val clock = BroadcastFrameClock()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + clock)
