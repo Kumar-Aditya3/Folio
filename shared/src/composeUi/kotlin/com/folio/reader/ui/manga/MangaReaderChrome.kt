@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,9 +31,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -47,6 +50,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +59,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.reader.ui.components.FolioDialog
+import com.folio.reader.ui.components.FolioMenu
+import com.folio.reader.ui.components.FolioMenuItem
 import com.folio.reader.ui.components.PageBlock
 import com.folio.reader.ui.reader.pageBlockChromeHeight
 import com.folio.reader.ui.reader.ReaderChromeGroup
@@ -63,6 +69,7 @@ import com.folio.reader.ui.components.folioGlassEffect
 import com.folio.reader.ui.components.folioSettingsChoice
 import com.folio.reader.ui.settings.readableLabel
 import com.folio.reader.ui.theme.FolioShapes
+import com.folio.reader.ui.theme.FolioHaptic
 import com.folio.reader.ui.theme.readerVeilAlpha
 import com.folio.reader.ui.theme.readerPanelVeilAlpha
 import com.folio.reader.ui.theme.glassTierAlpha
@@ -73,7 +80,10 @@ import com.folio.reader.ui.components.FolioSharedKeys
 import com.folio.reader.ui.components.sharedTextOrNoop
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.MotionKey
+import com.folio.reader.ui.theme.rememberFolioHaptics
 import com.folio.reader.ui.theme.rememberMotionAnimation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -184,6 +194,7 @@ internal fun ReaderControls(
     onBack: () -> Unit,
     onShowPages: () -> Unit = onShowSettings,
     onPreview: (Int?) -> Unit = {},
+    onAddNote: (() -> Unit)? = null,
 ) {
     // The same thin reader material as books and documents; the page backdrop and
     // reader opacity preference feed readerIsland through ReaderChromeGroup.
@@ -210,22 +221,44 @@ internal fun ReaderControls(
         AnimatedVisibility(
             visible = visible,
             enter = if (chromeMotion) {
-                fadeIn(chromeSpec) + slideInVertically(chromeSlide) { -it }
+                fadeIn(chromeSpec) + slideInVertically(chromeSlide) { -it / 4 }
             } else {
                 androidx.compose.animation.EnterTransition.None
             },
             exit = if (chromeMotion) {
-                fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { -it }
+                fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { -it / 4 }
             } else {
                 androidx.compose.animation.ExitTransition.None
             },
         ) {
-            com.folio.reader.ui.reader.ReaderTopBar(
-                bookTitle = mangaTitle, showClock = false, occludes = false,
-                pageSelection = null, onHighlightParagraph = null, onSelectionConsumed = {},
-                isBookmarked = bookmarked, bookmarkColor = FolioTheme.colors.accentAnnotation,
-                onBackPress = onBack, onSearchClick = onShowPages, onBookmarkClick = onToggleBookmark,
-                onOpenToc = onShowPages, onOpenAnnotations = onShowNotes, onToggleReaderPanel = onShowSettings)
+            var menuOpen by remember { mutableStateOf(false) }
+            val haptics = rememberFolioHaptics()
+            ReaderChromeGroup(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalInset = 4.dp) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", Modifier.size(20.dp)) }
+                    Text(mangaTitle, Modifier.weight(1f), style = FolioTheme.typography.titleSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = { haptics.play(FolioHaptic.Confirm); onToggleBookmark() }) {
+                        Icon(if (bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            if (bookmarked) "Remove chapter bookmark" else "Bookmark chapter", Modifier.size(20.dp),
+                            tint = if (bookmarked) FolioTheme.colors.accentAnnotation else FolioTheme.colors.onSurface)
+                    }
+                    onAddNote?.let { action ->
+                        IconButton(onClick = action) { Icon(Icons.Filled.EditNote, "Add page note", Modifier.size(20.dp)) }
+                    }
+                    IconButton(onClick = onShowNotes) {
+                        Icon(Icons.Filled.Bookmarks, "Saved chapters and notes", Modifier.size(20.dp))
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "Comic tools", Modifier.size(20.dp)) }
+                        FolioMenu(menuOpen, { menuOpen = false }, readerMaterial = true) {
+                            FolioMenuItem(text = { Text("Pages & chapters") }, onClick = { menuOpen = false; onShowPages() })
+                            FolioMenuItem(text = { Text("Reading settings") }, onClick = { menuOpen = false; onShowSettings() })
+                        }
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.weight(1f))
@@ -233,18 +266,19 @@ internal fun ReaderControls(
         AnimatedVisibility(
             visible = visible,
             enter = if (chromeMotion) {
-                fadeIn(chromeSpec) + slideInVertically(chromeSlide) { it }
+                fadeIn(chromeSpec) + slideInVertically(chromeSlide) { it / 4 }
             } else {
                 androidx.compose.animation.EnterTransition.None
             },
             exit = if (chromeMotion) {
-                fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { it }
+                fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { it / 4 }
             } else {
                 androidx.compose.animation.ExitTransition.None
             },
         ) {
             Column {
-                ReaderChromeGroup(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp), verticalInset = 0.dp) {
+                ReaderChromeGroup(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalInset = 0.dp, pageOptics = visible) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                 Row(
                     modifier = Modifier
@@ -323,7 +357,7 @@ internal fun PageActionsDialog(
                     tint = FolioTheme.colors.primary,
                 )
                 Spacer(Modifier.width(12.dp))
-                Text("Add a note", style = MaterialTheme.typography.bodyLarge)
+                Text("Add page note", style = MaterialTheme.typography.bodyLarge)
             }
             Row(
                 modifier = Modifier
@@ -357,7 +391,7 @@ internal fun PageActionsDialog(
 internal fun NoteDialog(
     pageIndex: Int,
     existing: com.folio.reader.manga.MangaNote?,
-    onSave: (String) -> Unit,
+    onSave: suspend (String) -> Boolean,
     onDismiss: () -> Unit,
     draft: String? = null,
     onDraftChange: (String) -> Unit = {},
@@ -365,12 +399,15 @@ internal fun NoteDialog(
     sourceLabel: String? = null,
 ) {
     var text by remember(existing?.id, pageIndex) { mutableStateOf(draft ?: existing?.content.orEmpty()) }
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     FolioDialog(
         expanded = true,
         fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
         readerMaterial = true,
-        onDismissRequest = onDismiss,
-        title = "Note",
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = if (existing == null) "Add page note" else "Edit page note",
     ) {
         Text(sourceLabel ?: "Page ${pageIndex + 1}", style = FolioTheme.typography.labelMedium,
             color = FolioTheme.colors.onSurfaceVariant)
@@ -378,25 +415,34 @@ internal fun NoteDialog(
             value = text,
             onValueChange = { text = it; onDraftChange(it) },
             label = { Text("Note") },
+            enabled = !saving,
             modifier = Modifier.fillMaxWidth(),
         )
-        Text("Closing keeps this draft while you stay in the reader.", style = FolioTheme.typography.bodySmall,
-            color = FolioTheme.colors.onSurfaceVariant)
+        Text(if (saveFailed) "Could not save this note. Your draft is still here."
+            else "Closing keeps this draft while you stay in the reader.", style = FolioTheme.typography.bodySmall,
+            color = if (saveFailed) FolioTheme.colors.error else FolioTheme.colors.onSurfaceVariant)
         androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 16.dp),
             horizontalArrangement = Arrangement.End,
         ) {
-            TextButton(onClick = onDiscard) { Text("Discard draft") }
-            TextButton(onClick = onDismiss) { Text("Keep draft") }
+            TextButton(onClick = onDiscard, enabled = !saving) { Text("Discard draft") }
+            TextButton(onClick = onDismiss, enabled = !saving) { Text("Keep draft") }
             Button(
                 onClick = {
-                    onSave(text.trim())
-                    onDismiss()
+                    saving = true
+                    saveFailed = false
+                    scope.launch {
+                        val saved = try { onSave(text.trim()) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { false }
+                        saving = false
+                        if (saved) onDismiss() else saveFailed = true
+                    }
                 },
-                enabled = text.isNotBlank(),
-            ) { Text("Save") }
+                enabled = text.isNotBlank() && !saving,
+            ) { Text(if (saving) "Saving..." else if (saveFailed) "Try again" else "Save") }
         }
     }
 }
@@ -417,7 +463,7 @@ internal fun NotesListDialog(
         fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
         readerMaterial = true,
         onDismissRequest = onDismiss,
-        title = "Manga notes",
+        title = "Comic notes",
     ) {
         if (notes.isEmpty()) {
             Text(

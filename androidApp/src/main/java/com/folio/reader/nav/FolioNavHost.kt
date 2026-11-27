@@ -311,7 +311,9 @@ fun FolioNavHost(
                             // Preserve the actual source, including its search/filter state.
                             // A cold deep link without a source falls back to Library.
                             onBack = {
-                                if (!returnToSource || !navController.popBackStack()) navController.popToTab(FolioRoutes.LIBRARY)
+                                if (navController.currentBackStackEntry == entry) {
+                                    if (!returnToSource || !navController.popBackStack()) navController.popToTab(FolioRoutes.LIBRARY)
+                                }
                             },
                             // Search from the reader goes to its own destination so search's
                             // own back can return here instead of to the Library. The book
@@ -484,7 +486,8 @@ fun FolioNavHost(
                     route = FolioRoutes.MANGA_READER,
                     arguments = listOf(
                         navArgument(FolioNavArgs.MANGA_ID) { type = NavType.StringType },
-                        navArgument(FolioNavArgs.CHAPTER_ID) { type = NavType.StringType }
+                        navArgument(FolioNavArgs.CHAPTER_ID) { type = NavType.StringType },
+                        navArgument(FolioNavArgs.PAGE) { type = NavType.IntType; defaultValue = -1 }
                     )
                 ) { entry ->
                     val mangaId = entry.arguments?.getString(FolioNavArgs.MANGA_ID) ?: return@composable
@@ -493,6 +496,7 @@ fun FolioNavHost(
                         navModel.mangaReaderContent(
                             mangaId = mangaId,
                             chapterId = chapterId,
+                            initialPage = entry.arguments?.getInt(FolioNavArgs.PAGE)?.takeIf { it >= 0 },
                             onBack = { navController.popBackStack() },
                             onNextChapter = { next ->
                                 navController.navigate(FolioDestination.mangaReader(mangaId, next))

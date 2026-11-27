@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -55,14 +56,53 @@ internal val homeSkeletonCoverRatio: Float
     get() = 1f / FolioTokens.coverAspect
 
 @Composable
-internal fun HomeSkeleton(modifier: Modifier = Modifier) {
+internal fun HomeSkeleton(
+    modifier: Modifier = Modifier,
+    desk: Boolean = false,
+    wide: Boolean = false,
+    compact: Boolean = false,
+) {
     val phase = rememberShimmerPhase()
     Column(modifier.fillMaxSize()) {
-        AnchorSkeleton(phase)
+        if (desk) DeskSkeleton(phase, wide, compact) else AnchorSkeleton(phase)
         Spacer(Modifier.height(FolioTokens.spaceBeat))
         LedgerSkeleton(phase)
         Spacer(Modifier.height(FolioTokens.spaceMovement))
         ShelfSkeleton(phase)
+    }
+}
+
+@Composable
+private fun DeskSkeleton(phase: State<Float>, wide: Boolean, compact: Boolean) {
+    val identity: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FolioSkeletonLine(widthFraction = .28f, height = 10.dp, phase = phase)
+            FolioSkeletonLine(widthFraction = .79f, height = 34.dp, phase = phase)
+            FolioSkeletonLine(widthFraction = .42f, height = 14.dp, phase = phase)
+        }
+    }
+    val shelf: @Composable () -> Unit = {
+        Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+            FolioSkeletonBlock(Modifier.width(if (compact) 120.dp else 158.dp).aspectRatio(homeSkeletonCoverRatio),
+                shape = FolioShapes.plate, phase = phase)
+        }
+    }
+    val actions: @Composable () -> Unit = {
+        FolioSkeletonBlock(Modifier.fillMaxWidth().height(106.dp), shape = RoundedCornerShape(20.dp), phase = phase)
+    }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        val margin = Modifier.widthIn(max = 920.dp).fillMaxWidth()
+            .padding(horizontal = FolioTokens.gutter, vertical = if (compact) 8.dp else 16.dp)
+        if (wide) {
+            Row(margin, horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { shelf() }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { identity(); actions() }
+            }
+        } else {
+            Column(margin, verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
+                identity(); shelf(); actions()
+            }
+        }
     }
 }
 

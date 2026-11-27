@@ -2,6 +2,8 @@ package com.folio.reader.narration
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -28,29 +30,37 @@ import com.folio.reader.ui.reader.readerWorkspaceFill
 val LocalNarrationController = staticCompositionLocalOf<NarrationController?> { null }
 
 @Composable
-fun NarrationTransport(controller: NarrationController, onOpen: () -> Unit,
+fun NarrationTransport(controller: NarrationController, onOpen: (() -> Unit)?,
     modifier: Modifier = Modifier, showStop: Boolean = false) {
     val state by controller.state.collectAsState()
     val configuration by controller.configuration.collectAsState()
     val pack by controller.pack.collectAsState()
     val ready = pack.phase == VoicePackPhase.Installed && !configuration.changing && configuration.narratorReady
+    val canSkip = ready && state.phase !in setOf(NarrationPhase.Preparing, NarrationPhase.Seeking, NarrationPhase.Error)
     @Composable fun title(modifier: Modifier) {
-        Column(modifier.clickable(onClick = onOpen).padding(8.dp)) {
+        Column(modifier.then(if (onOpen == null) Modifier else Modifier.heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClickLabel = "Open narrated book", onClick = onOpen)).padding(8.dp),
+            verticalArrangement = Arrangement.Center) {
             Text(state.title.ifEmpty { "English narration" }, style = FolioTheme.typography.labelLarge,
-                color = FolioTheme.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${state.label} · ${state.position?.progressPercent ?: 0}%", style = FolioTheme.typography.labelSmall,
+                color = FolioTheme.colors.onSurface, maxLines = if (showStop) 2 else 1, overflow = TextOverflow.Ellipsis)
+            val progress = state.position?.progressPercent?.let { " \u00B7 $it%" }.orEmpty()
+            Text(state.label + progress, style = FolioTheme.typography.labelSmall,
                 color = FolioTheme.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
     @Composable fun controls() {
-        IconButton(onClick = { controller.skip(false) }, enabled = ready && state.phase !in setOf(NarrationPhase.Preparing,NarrationPhase.Error)) {
+        IconButton(onClick = { controller.skip(false) }, enabled = canSkip) {
             Icon(Icons.Default.SkipPrevious,"Previous passage",tint = FolioTheme.colors.onSurface)
         }
-        IconButton(onClick = { if (state.wantsPlayback) controller.pause() else controller.play() }, enabled = ready) {
+        IconButton(onClick = { if (state.wantsPlayback) controller.pause() else controller.play() }, enabled = state.wantsPlayback || ready) {
             Icon(if (state.wantsPlayback) Icons.Default.Pause else Icons.Default.PlayArrow,
-                if (state.wantsPlayback) "Pause narration" else "Resume narration", tint = FolioTheme.colors.primary)
+                when {
+                    state.wantsPlayback -> "Pause narration"
+                    state.phase == NarrationPhase.Ended -> "Restart narration"
+                    else -> "Resume narration"
+                }, tint = FolioTheme.colors.primary)
         }
-        IconButton(onClick = { controller.skip(true) }, enabled = ready && state.phase !in setOf(NarrationPhase.Preparing,NarrationPhase.Error)) {
+        IconButton(onClick = { controller.skip(true) }, enabled = canSkip) {
             Icon(Icons.Default.SkipNext,"Next passage",tint = FolioTheme.colors.onSurface)
         }
         if (showStop) IconButton(onClick = controller::stop) {
@@ -59,7 +69,7 @@ fun NarrationTransport(controller: NarrationController, onOpen: () -> Unit,
     }
     if (showStop) Column(modifier.fillMaxWidth()) {
         title(Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) { controls() }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) { controls() }
     } else Row(modifier.heightIn(min = 56.dp).padding(horizontal = 8.dp),verticalAlignment = Alignment.CenterVertically) {
         title(Modifier.weight(1f))
         controls()
@@ -96,41 +106,94 @@ fun NarrationPanel(controller: NarrationController, position: ReadingPosition?, 
     val body = if (scrollable) modifier.fillMaxSize().verticalScroll(rememberScrollState()) else modifier.fillMaxWidth()
     Column(body.padding(20.dp).padding(bottom = if (scrollable) com.folio.reader.ui.reader.readerImeBottomPadding() else 0.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (installed) {
-            NarrationPlayback(controller, position, ::begin)
-            TextButton(onClick = { manageVoice = !manageVoice }) {
-                Text(if (manageVoice) "Hide voice setup" else "Voice & model settings")
+        if (state.hasBook || installed) NarrationPlayback(controller, position, ::begin, installed && !configuration.changing)
+        if (!installed) {
+            Text("An English voice for your books", style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface)
+            Text("Folio reads aloud on this device. Listening counts toward your daily goal and streak.",
+                style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)
+            if (!state.hasBook) state.error?.let { Text(it, color = FolioTheme.colors.error) }
+            if (configuration.changing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            when (pack.phase) {
+                VoicePackPhase.Unsupported -> Text("English narration is unavailable on this device.", color = FolioTheme.colors.onSurfaceVariant)
+                VoicePackPhase.NotInstalled, VoicePackPhase.Failed -> {
+                    pack.error?.let { Text(it, color = FolioTheme.colors.error) }
+                    if (model == NarrationModel.Phonon40M) {
+                        Text("Phonon 40M requires accepting Gradium's terms with your Hugging Face account. Its license allows non-commercial use.",
+                            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(onClick = { uriHandler.openUri("https://huggingface.co/gradium/phonon-40m-en") }) { Text("Open model terms") }
+                            TextButton(onClick = { uriHandler.openUri("https://huggingface.co/settings/tokens") }) { Text("Create a read token") }
+                        }
+                        OutlinedTextField(accessToken, { accessToken = it }, label = { Text("Hugging Face read token") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                        NarrationToggle("I accepted the model terms and will use it non-commercially.", termsAccepted) { termsAccepted = it }
+                        Text("The token is used for this download only and is not saved.",
+                            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                    }
+                    val voiceName = if (model == NarrationModel.Phonon31M) "recommended English voice" else model.label
+                    Button(onClick = {
+                        controller.downloadWithAccess(wifiOnly, accessToken)
+                        accessToken = ""
+                    }, enabled = !configuration.changing &&
+                        (model != NarrationModel.Phonon40M || termsAccepted && accessToken.trim().startsWith("hf_"))) {
+                        Text(if (pack.phase == VoicePackPhase.Failed) "Retry download \u00B7 $downloadMb MB"
+                            else "Download $voiceName \u00B7 $downloadMb MB")
+                    }
+                    Text("Downloading does not start playback. The voice works offline after installation.",
+                        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                    NarrationToggle("Download over Wi-Fi only", wifiOnly) { wifiOnly = it }
+                }
+                VoicePackPhase.Downloading, VoicePackPhase.Verifying -> {
+                    Text(if (pack.phase == VoicePackPhase.Verifying) "Verifying English voice" else
+                        "Downloading \u00B7 ${(pack.bytes / 1_000_000).toInt()} of $downloadMb MB", color = FolioTheme.colors.onSurface)
+                    if (pack.totalBytes > 0L && pack.phase == VoicePackPhase.Downloading) {
+                        LinearProgressIndicator(progress = { (pack.bytes.toFloat() / pack.totalBytes).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    TextButton(onClick = controller::cancelDownload) { Text("Cancel download") }
+                }
+                VoicePackPhase.Removing -> Text("Removing voice pack", color = FolioTheme.colors.onSurfaceVariant)
+                VoicePackPhase.Installed -> Text("Download the selected narrator or choose an installed voice.",
+                    style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
             }
         }
-        if (!installed || manageVoice) {
-        Text("English narration", style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
-        Text("Read this book aloud, entirely on your device. Listening counts toward your daily goal and streak.",
-            style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)
-        Text("Soundscapes pause during narration.",style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
-        if (!state.hasBook) state.error?.let { Text(it,color = FolioTheme.colors.error) }
-        Text("Voice model",style = FolioTheme.typography.titleMedium,color = FolioTheme.colors.onSurface)
-        NarrationModel.entries.forEach { option ->
-            Row(Modifier.fillMaxWidth().selectable(selected = model == option,
-                enabled = !configuration.changing, role = Role.RadioButton,
-                onClick = { controller.selectModel(option) }).padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = model == option, onClick = null, enabled = !configuration.changing)
-                Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                    Text(option.label,style = FolioTheme.typography.bodyLarge,color = FolioTheme.colors.onSurface)
-                    Text(when(option) {
-                        NarrationModel.Phonon31M -> "Smallest download · 65.1 MB"
-                        NarrationModel.Phonon40M -> "75.1 MB · Hugging Face access required"
-                        NarrationModel.Kokoro82M -> "Multiple English voices · 132.4 MB download"
-                    },style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
+        val showVoiceSetup = manageVoice || pack.phase == VoicePackPhase.Installed && !configuration.narratorReady
+        if (pack.phase != VoicePackPhase.Unsupported && (pack.phase != VoicePackPhase.Installed || configuration.narratorReady)) {
+            TextButton(onClick = { manageVoice = !manageVoice }) {
+                Text(if (manageVoice) "Hide voice setup" else if (installed) "Voice & model settings" else "Other voices (optional)")
+            }
+        }
+        if (pack.phase != VoicePackPhase.Unsupported && showVoiceSetup) {
+            val canChangeModel = !configuration.changing && pack.phase in
+                setOf(VoicePackPhase.NotInstalled, VoicePackPhase.Failed, VoicePackPhase.Installed)
+            Text("Voice model", style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface)
+            Column(Modifier.selectableGroup()) {
+                NarrationModel.entries.forEach { option ->
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = model == option,
+                            enabled = canChangeModel, role = Role.RadioButton,
+                            onClick = { controller.selectModel(option) }).padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = model == option, onClick = null, enabled = canChangeModel)
+                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            Text(option.label, style = FolioTheme.typography.bodyLarge, color = FolioTheme.colors.onSurface)
+                            val description = when (option) {
+                                NarrationModel.Phonon31M -> "Recommended \u00B7 65.1 MB \u00B7 No account needed"
+                                NarrationModel.Phonon40M -> "75.1 MB \u00B7 Hugging Face access required"
+                                NarrationModel.Kokoro82M -> "Multiple English voices \u00B7 132.4 MB download"
+                            }
+                            Text(description, style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                        }
+                    }
                 }
             }
-        }
         Text("Changing model or voice pauses narration and keeps your listening position.",
             style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
         Text(model.attribution,style = FolioTheme.typography.labelSmall,color = FolioTheme.colors.onSurfaceVariant)
         if (model == NarrationModel.Kokoro82M) Text("Uses approximately 190 MB after installation, including voices and pronunciation data.",
             style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
-        if (configuration.changing) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (configuration.changing && installed) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (model == NarrationModel.Kokoro82M) {
             Text("Voice",style = FolioTheme.typography.titleMedium,color = FolioTheme.colors.onSurface)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -138,9 +201,9 @@ fun NarrationPanel(controller: NarrationController, position: ReadingPosition?, 
                     onClick = { controller.selectVoice(voice.id) }, enabled = !configuration.changing,
                     label = { Text(voice.label) }) }
             }
-        } else {
+        } else if (pack.phase == VoicePackPhase.Installed) {
             Text("Narrator",style = FolioTheme.typography.titleMedium,color = FolioTheme.colors.onSurface)
-            if (pack.phase == VoicePackPhase.Installed) NarrationToggle("Wi-Fi only for narrator downloads",wifiOnly) { wifiOnly = it }
+            NarrationToggle("Wi-Fi only for narrator downloads",wifiOnly) { wifiOnly = it }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = configuration.phononVoiceId == "default",onClick = { controller.selectPhononVoice("default") },
                     enabled = !configuration.changing,label = { Text("Default") })
@@ -172,49 +235,9 @@ fun NarrationPanel(controller: NarrationController, position: ReadingPosition?, 
             Text("Every preview reads the same passage. Your book position and listening totals stay saved.",
                 style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
         }
-        when (pack.phase) {
-            VoicePackPhase.Unsupported -> Text("English narration is unavailable on this device.",color = FolioTheme.colors.onSurfaceVariant)
-            VoicePackPhase.NotInstalled,VoicePackPhase.Failed -> {
-                pack.error?.let { Text(it,color = FolioTheme.colors.error) }
-                Text("Download · $downloadMb MB",style = FolioTheme.typography.titleMedium,color = FolioTheme.colors.onSurface)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(wifiOnly,{ wifiOnly = it }); Text("Wi-Fi only",color = FolioTheme.colors.onSurface)
-                }
-                if (model == NarrationModel.Phonon40M) {
-                    Text("Phonon 40M requires accepting Gradium’s terms with your Hugging Face account. Its license allows non-commercial use.",
-                        style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
-                    TextButton(onClick = { uriHandler.openUri("https://huggingface.co/gradium/phonon-40m-en") }) { Text("Open model terms") }
-                    TextButton(onClick = { uriHandler.openUri("https://huggingface.co/settings/tokens") }) { Text("Create a read token") }
-                    OutlinedTextField(accessToken,{ accessToken = it },label = { Text("Hugging Face read token") },
-                        modifier = Modifier.fillMaxWidth(),singleLine = true,visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                    Row(Modifier.fillMaxWidth().selectable(termsAccepted,onClick = { termsAccepted = !termsAccepted },role = Role.Checkbox),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(termsAccepted,null)
-                        Text("I accepted the model terms and will use it non-commercially.",Modifier.weight(1f),
-                            style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurface)
-                    }
-                    Text("The token is used for this download only and is not saved. Playback works offline after installation.",
-                        style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
-                }
-                Button(onClick = {
-                    controller.downloadWithAccess(wifiOnly,accessToken)
-                    accessToken = ""
-                },enabled = !configuration.changing && (model != NarrationModel.Phonon40M || termsAccepted && accessToken.trim().startsWith("hf_"))) {
-                    Text(if (pack.phase == VoicePackPhase.Failed) "Retry download" else "Download ${model.label}")
-                }
-                Text("Downloading does not start playback. You can remove the voice pack at any time.",
-                    style = FolioTheme.typography.bodySmall,color = FolioTheme.colors.onSurfaceVariant)
-            }
-            VoicePackPhase.Downloading,VoicePackPhase.Verifying -> {
-                Text(if (pack.phase == VoicePackPhase.Verifying) "Verifying English narration" else
-                    "Downloading · ${(pack.bytes/1_000_000.0).toInt()} of $downloadMb MB",color = FolioTheme.colors.onSurface)
-                LinearProgressIndicator(progress = { (pack.bytes.toFloat()/pack.totalBytes).coerceIn(0f,1f) },modifier = Modifier.fillMaxWidth())
-                TextButton(onClick = controller::cancelDownload) { Text("Cancel download") }
-            }
-            VoicePackPhase.Removing -> Text("Removing voice pack",color = FolioTheme.colors.onSurfaceVariant)
-            VoicePackPhase.Installed -> {
-                TextButton(onClick = { remove = true }) { Text(if (state.hasBook) "Stop and remove voice pack" else "Remove voice pack") }
+        if (pack.phase == VoicePackPhase.Installed) {
+            TextButton(onClick = { remove = true }, enabled = !configuration.changing) {
+                Text(if (state.hasBook) "Stop and remove voice pack" else "Remove voice pack")
             }
         }
         }
@@ -264,27 +287,19 @@ fun NarrationPanel(controller: NarrationController, position: ReadingPosition?, 
 }
 
 @Composable
-private fun NarrationPlayback(controller: NarrationController, position: ReadingPosition?, onBegin: () -> Unit) {
+private fun NarrationPlayback(controller: NarrationController, position: ReadingPosition?, onBegin: () -> Unit, ready: Boolean) {
     val state by controller.state.collectAsState()
-    val configuration by controller.configuration.collectAsState()
-    if (state.hasBook) {
-        NarrationTransport(controller, {}, showStop = true)
-        if (!state.followText && state.bookId == position?.bookId) TextButton(onClick = { controller.setFollowText(true) }) { Text("Return to narration") }
-        if (state.phase in setOf(NarrationPhase.Paused, NarrationPhase.Interrupted)) TextButton(onClick = controller::stop) { Text("Stop and continue reading") }
-        if (state.chapterTitle.isNotEmpty()) Text(state.chapterTitle, style = FolioTheme.typography.labelMedium,
+    if (!state.hasBook) {
+        if (position != null) Button(onClick = onBegin, enabled = ready) { Text("Listen from here") }
+        else Text("Open a book and choose Listen to start narration.", style = FolioTheme.typography.bodyMedium,
             color = FolioTheme.colors.onSurfaceVariant)
-        if (state.passage.isNotEmpty()) Text(state.passage, style = FolioTheme.typography.bodyMedium,
-            color = FolioTheme.colors.onSurface, maxLines = 6, overflow = TextOverflow.Ellipsis)
-        state.error?.let { Text(it, color = FolioTheme.colors.error) }
+        return
     }
-    if (position != null) Button(onClick = onBegin, enabled = !configuration.changing && configuration.narratorReady) {
-        Text(if (state.hasBook) "Listen from this page" else "Listen from here")
-    }
-    Text("On-device narration. Soundscapes pause while listening.",
-        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
-    if (state.hasBook) {
+    NarrationTransport(controller, onOpen = null, showStop = true)
+    state.error?.let { Text(it, color = FolioTheme.colors.error) }
+    if (ready) {
         var speed by remember(state.speed) { mutableFloatStateOf(state.speed) }
-        Text("Speed · ${state.speed}×", style = FolioTheme.typography.labelLarge, color = FolioTheme.colors.onSurface)
+        Text("Speed \u00B7 $speed\u00D7", style = FolioTheme.typography.labelLarge, color = FolioTheme.colors.onSurface)
         Slider(speed, { speed = it }, valueRange = .75f..2f, steps = 4,
             onValueChangeFinished = { controller.setSpeed(speed); speed = controller.state.value.speed })
         NarrationToggle("Follow text", state.followText, controller::setFollowText)
@@ -299,14 +314,21 @@ private fun NarrationPlayback(controller: NarrationController, position: Reading
                     TextButton(onClick = { controller.setSleepTimer(null) }) { Text("Turn off") }
             }
         }
+        if (position != null) TextButton(onClick = onBegin) { Text("Listen from this page") }
     }
+    if (state.chapterTitle.isNotEmpty()) Text(state.chapterTitle, style = FolioTheme.typography.labelMedium,
+        color = FolioTheme.colors.onSurfaceVariant)
+    if (state.passage.isNotEmpty()) Text(state.passage, style = FolioTheme.typography.bodyMedium,
+        color = FolioTheme.colors.onSurface, maxLines = 6, overflow = TextOverflow.Ellipsis)
+    Text("Soundscapes pause while listening.", style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
 }
 
 @Composable
 private fun NarrationToggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label,Modifier.weight(1f),style = FolioTheme.typography.bodyMedium,color = FolioTheme.colors.onSurface)
-        Switch(checked,change)
+        Switch(checked, onCheckedChange = null)
     }
 }
 

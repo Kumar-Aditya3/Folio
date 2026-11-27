@@ -2,7 +2,6 @@ package com.folio.reader.work
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import android.annotation.SuppressLint
@@ -27,14 +26,14 @@ object MangaUpdateNotifier {
                 notificationManager.createNotificationChannel(
                     NotificationChannel(
                         CHANNEL_ID,
-                        "Manga updates",
+                        "Comic updates",
                         NotificationManager.IMPORTANCE_DEFAULT,
                     )
                 )
             }
             val contentIntent = com.folio.reader.surfaces.ReadingSurfaceIntents.pending(context, "manga", mangaId.orEmpty())
-            val text = "$newChapters new ${if (newChapters == 1) "chapter" else "chapters"} " +
-                "across $seriesCount ${if (seriesCount == 1) "series" else "series"}"
+            val actionLabel = if (mangaId.isNullOrBlank()) "Open Comics shelf" else "Open comic"
+            val text = "$newChapters new ${if (newChapters == 1) "chapter" else "chapters"} across $seriesCount series"
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification_folio)
                 .setContentTitle("Your next chapters are here")
@@ -43,7 +42,7 @@ object MangaUpdateNotifier {
                 .setColor(0xFFB4C8D8.toInt())
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
-                .addAction(0, "Read chapters", contentIntent)
+                .addAction(0, actionLabel, contentIntent)
                 .setContentIntent(contentIntent)
                 .setAutoCancel(true)
                 .build()

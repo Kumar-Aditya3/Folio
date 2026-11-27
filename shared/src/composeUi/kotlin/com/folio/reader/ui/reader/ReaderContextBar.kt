@@ -72,17 +72,19 @@ internal fun ReaderSelectionBar(
     onExport: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onListen: (() -> Unit)? = null,
+    saving: Boolean = false,
+    saveFailed: Boolean = false,
 ) {
     val clipboard = LocalClipboardManager.current
-    val haptics = rememberFolioHaptics()
     var more by remember { mutableStateOf(false) }
     ReaderChromeGroup(verticalInset = 0.dp) {
         FlowRow(Modifier.widthIn(max = 360.dp).padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.Center) {
-            TextButton(onClick = { haptics.play(FolioHaptic.Confirm); onHighlight() }) {
-                Text("Keep passage", color = FolioTheme.colors.onSurface)
+            TextButton(onClick = onHighlight, enabled = !saving) {
+                Text(if (saving) "Keeping..." else if (saveFailed) "Retry save" else "Keep passage",
+                    color = if (saveFailed) FolioTheme.colors.error else FolioTheme.colors.onSurface)
             }
-            if (onNote != null) TextButton(onClick = onNote) {
+            if (onNote != null) TextButton(onClick = onNote, enabled = !saving) {
                 Text("Note", color = FolioTheme.colors.onSurface)
             }
             TextButton(onClick = { clipboard.setText(AnnotatedString(text)); onDismiss() }) {

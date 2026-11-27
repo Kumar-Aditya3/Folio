@@ -70,19 +70,7 @@ class DocumentImporter(
                     if (duplicate != null) throw DuplicateDocument(duplicate)
                     documentId = UUID.nameUUIDFromBytes("folio_document_${staged.sha256}".toByteArray()).toString()
                     val processed = process(File(staged.path), format, fallbackTitle, file.parentFile)
-                    val generatedBytes = processed.generatedHtml?.toByteArray(Charsets.UTF_8)
-                    if (generatedBytes != null && generatedBytes.size > MAX_GENERATED_HTML_BYTES) throw ContentTooLarge("Generated HTML exceeds 50 MiB")
-                    val stagedRoot = File(staged.path).parentFile
-                    processed.generatedHtml?.let {
-                        File(stagedRoot, "generated/index.html").apply {
-                            parentFile.mkdirs()
-                            writeText(it, Charsets.UTF_8)
-                        }
-                    }
-                    if (processed.assets.isNotEmpty()) {
-                        val assetsDir = File(stagedRoot, "generated/assets").apply { mkdirs() }
-                        processed.assets.forEach { (name, bytes) -> File(assetsDir, name).writeBytes(bytes) }
-                    }
+                    writeGenerated(File(staged.path).parentFile, processed)
                     val localPath = platform.fileSystem.commitStagedDocument(importToken, documentId!!, format.canonicalExtension)
                     val thumbnailPath = generateThumbnail(documentId!!,
                         if (format == IncomingFormat.PDF) localPath
@@ -119,6 +107,56 @@ class DocumentImporter(
             if (failedDocumentId != null) runCatching { platform.fileSystem.deleteDocumentFiles(failedDocumentId) }
             runCatching { platform.fileSystem.deleteDocumentFiles(importToken) }
             throw e
+        }
+    }
+
+    /** Restore the original bytes, never substitute a different document under saved locators. */
+    suspend fun restoreDocument(documentId: String, source: File): Boolean = withContext(Dispatchers.IO) {
+        val document = repository.getDocument(documentId) ?: return@withContext false
+        val format = IncomingFormat.entries.firstOrNull { it.documentFormat == document.format } ?: return@withContext false
+        val limit = if (format == IncomingFormat.DOCX || format == IncomingFormat.ODT) MAX_OFFICE_BYTES else MAX_SOURCE_BYTES
+        val token = UUID.randomUUID().toString()
+        val fs = platform.fileSystem
+        try {
+            val staged = fs.stageDocumentCopy(source, token, format.canonicalExtension, limit)
+            if (staged.sha256 != document.contentHash) return@withContext false
+            val stagedFile = File(staged.path)
+            val original = File(fs.getDocumentOriginalPath(documentId, format.canonicalExtension))
+            val index = if (format == IncomingFormat.PDF) null else File(fs.getDocumentGeneratedIndexPath(documentId))
+            fun installMissing(from: File, to: File) {
+                if (to.isFile) return
+                to.parentFile?.mkdirs()
+                if (!from.renameTo(to) && !to.isFile) throw java.io.IOException("Could not restore the original file")
+            }
+            if (index != null && !index.isFile) {
+                val stageDir = stagedFile.parentFile
+                writeGenerated(stageDir, process(stagedFile, format, document.title, null))
+                val generated = File(stageDir, "generated")
+                File(generated, "assets").listFiles().orEmpty().forEach { asset ->
+                    installMissing(asset, File(index.parentFile, "assets/${asset.name}"))
+                }
+                installMissing(File(generated, "index.html"), index)
+            }
+            installMissing(stagedFile, original)
+            // Reload under the existing ID: classifications, progress, and bookmarks stay put.
+            val thumbnail = document.thumbnailPath?.takeIf { File(it).isFile }
+                ?: generateThumbnail(documentId, index?.absolutePath ?: original.absolutePath)
+            repository.upsertDocument((repository.getDocument(documentId) ?: return@withContext false)
+                .copy(localPath = original.absolutePath, thumbnailPath = thumbnail))
+            true
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable) { fs.deleteDocumentFiles(token) }
+        }
+    }
+
+    private fun writeGenerated(root: File, processed: ProcessedDocument) {
+        processed.generatedHtml?.toByteArray(Charsets.UTF_8)?.let { bytes ->
+            if (bytes.size > MAX_GENERATED_HTML_BYTES) throw ContentTooLarge("Generated HTML exceeds 50 MiB")
+            File(root, "generated/index.html").apply { parentFile.mkdirs(); writeBytes(bytes) }
+        }
+        if (processed.assets.isNotEmpty()) {
+            val assetsDir = File(root, "generated/assets").apply { mkdirs() }
+            processed.assets.forEach { (name, bytes) -> File(assetsDir, name).writeBytes(bytes) }
         }
     }
 

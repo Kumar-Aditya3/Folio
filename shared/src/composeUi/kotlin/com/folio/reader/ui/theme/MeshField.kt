@@ -89,64 +89,37 @@ fun FolioThemeBackground(modifier: Modifier = Modifier, emphasis: Float = 1f) {
     val colors = FolioTheme.colors
     val packId = LocalFolioPackId.current
     val overrides = LocalFolioFieldOverrides.current
-    val animate = rememberMotionEnabled() && !LocalMotion.current.reduced
     val choice = folioFieldChoiceFor(packId, overrides)
-    val fieldPools = remember(atmo.pools, atmo.fieldTop, emphasis) {
-        folioFieldPaletteAtEmphasis(atmo.pools, atmo.fieldTop, emphasis)
-    }
-    val fieldAccents = remember(colors, atmo.fieldTop, emphasis) {
-        folioFieldPaletteAtEmphasis(listOf(colors.primary, colors.secondary, colors.tertiary), atmo.fieldTop, emphasis)
-    }
-    // The Mirage field paints only when the user has not chosen Plain and the platform can run
-    // the shader. When it will paint it is opaque and covers the base edge to edge, so the base's
-    // own per-vsync bloom animation is unseen — park it ([forceStatic]) to drop a full-screen
-    // redraw per frame. On Plain, or where the shader is a no-op (desktop / pre-33), the base is
-    // the whole ground plane and keeps its drift.
-    val fieldWillPaint = choice is FolioFieldChoice.Animated &&
-        (folioThemeFieldSupported() || choice.kind.isOpticalField() || choice.kind.materialBackground() != null)
-    // Whether anything can actually see the ground plane right now. False only while a route has
-    // claimed the whole window with [FolioFieldOccluder]; true in every un-provided tree, so this
-    // is the pre-existing behaviour unless a route opts in. Gating the *composition* of the field
-    // (not just its draw) is what stops Mirage's own per-vsync `withFrameNanos` clock, which only
-    // ends when its `LaunchedEffect` leaves the tree — see [FolioFieldCost].
-    val fieldVisible = rememberFolioFieldVisible()
-    // Freezing the base was only half the saving. Where the Mirage field paints it is opaque edge
-    // to edge, so the base underneath is not merely *still* — it is **unseen**, and it is still
-    // four full-screen draws: one vertical ramp plus three radial blooms, each over every pixel of
-    // the display. They are re-recorded whenever the room layer is (which, with the field
-    // invalidating per vsync inside the §16 room rung, is every frame), so three invisible
-    // full-screen gradient passes were being paid per frame on top of the shader's own.
-    //
-    // Only the blooms are dropped, never the ramp: the ramp is the guarantee that the window is
-    // covered edge to edge before the shader's first frame lands, and it is one cheap pass. The
-    // opacity claim is checked against the atmosphere's own alpha rather than assumed, so a
-    // translucent field ramp (a palette change is not this file's business) keeps its blooms
-    // instead of silently losing them behind a field you can see through.
-    val fieldOpaque = fieldWillPaint &&
-        (choice as? FolioFieldChoice.Animated)?.kind?.coversGroundPlane() == true &&
-        atmo.fieldTop.alpha >= 1f &&
-        atmo.fieldBottom.alpha >= 1f
+    val motion = LocalMotion.current
+    val layer = folioFieldLayer(choice, folioThemeFieldSupported(), LocalFolioWindowVisible.current && rememberFolioFieldVisible(),
+        motion.fieldIntensityFactor * emphasis)
+    val animate = layer != FolioFieldLayer.Ramp && !folioFieldPaused() && rememberMotionEnabled() &&
+        !motion.reduced && motion.fieldSpeedFactor > 0f
+    val kind = (choice as? FolioFieldChoice.Animated)?.kind
     Box(modifier) {
-        // Base layer: the ramp + drifting blooms. Always painted — it is the floor on desktop and
-        // pre-33 Android, the complete background for Plain, and a harmless (frozen, bloomless)
-        // under-paint where the opaque shader covers it.
+        // Always paint the stock ramp; a compatibility field is the only moving fallback.
         Box(
             Modifier.fillMaxSize().folioSilkBackground(
-                forceStatic = fieldWillPaint || !fieldVisible || !animate,
-                blooms = !fieldOpaque && fieldVisible,
-                emphasis = emphasis,
+                forceStatic = layer != FolioFieldLayer.Fallback || !animate,
+                blooms = layer == FolioFieldLayer.Fallback ||
+                    (layer == FolioFieldLayer.Field && kind?.coversGroundPlane() == false),
+                emphasis = emphasis * motion.fieldIntensityFactor,
             )
         )
-        // Top layer: this theme's Mirage field. Skipped entirely on Plain, while the ground plane
-        // is fully occluded, and a no-op where the shader cannot run.
-        if (choice is FolioFieldChoice.Animated && fieldVisible) {
-            val materialBackground = choice.kind.materialBackground()
+        if (layer == FolioFieldLayer.Field && kind != null) {
+            val fieldPools = remember(atmo.pools, atmo.fieldTop, emphasis) {
+                folioFieldPaletteAtEmphasis(atmo.pools, atmo.fieldTop, emphasis)
+            }
+            val fieldAccents = remember(colors, atmo.fieldTop, emphasis) {
+                folioFieldPaletteAtEmphasis(listOf(colors.primary, colors.secondary, colors.tertiary), atmo.fieldTop, emphasis)
+            }
+            val materialBackground = kind.materialBackground()
             if (materialBackground != null) FolioStudioField(materialBackground, Modifier.fillMaxSize(), emphasis, animate = animate)
-            else if (choice.kind.isOpticalField()) FolioOpticalField(choice.kind, atmo.fieldTop, atmo.fieldBottom,
+            else if (kind.isOpticalField()) FolioOpticalField(kind, atmo.fieldTop, atmo.fieldBottom,
                 fieldPools, animate, emphasis, Modifier.fillMaxSize())
             else
             FolioThemeField(
-                kind = choice.kind,
+                kind = kind,
                 top = atmo.fieldTop,
                 bottom = atmo.fieldBottom,
                 pools = fieldPools,
@@ -158,6 +131,15 @@ fun FolioThemeBackground(modifier: Modifier = Modifier, emphasis: Float = 1f) {
             )
         }
     }
+}
+
+internal enum class FolioFieldLayer { Ramp, Fallback, Field }
+
+internal fun folioFieldLayer(choice: FolioFieldChoice, shaderSupported: Boolean, visible: Boolean, intensity: Float): FolioFieldLayer {
+    if (!visible || !(intensity > 0f) || choice !is FolioFieldChoice.Animated) return FolioFieldLayer.Ramp
+    val kind = choice.kind
+    return if (shaderSupported || kind.isOpticalField() || kind.materialBackground() != null) FolioFieldLayer.Field
+    else FolioFieldLayer.Fallback
 }
 
 /** Quiet working surfaces without another full-screen compositing layer. */

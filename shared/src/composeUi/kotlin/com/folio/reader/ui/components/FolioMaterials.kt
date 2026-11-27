@@ -49,6 +49,9 @@ fun Modifier.folioShelfHero(accent: Color): Modifier {
     val colors = FolioTheme.colors
     val shape = FolioMaterialShapes.shelfHero
     val feature = FolioTheme.elements.feature
+    if (com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current) {
+        return folioDataGlass(shape, fillColor = tintFill(feature, accent, .08f))
+    }
     val lamp = com.folio.reader.ui.theme.LocalFolioLight.current ?: com.folio.reader.ui.theme.FolioLight.Default
     val counter = colors.secondary
     return clip(shape).folioDataGlass(shape, fillColor = feature).drawWithCache {
@@ -116,8 +119,10 @@ internal fun Modifier.folioSettingsChoice(selected: Boolean, shape: Shape): Modi
     val colors = FolioTheme.colors
     val elements = FolioTheme.elements
     val accent = elements.actionInk
+    val motion = com.folio.reader.ui.theme.rememberMotionEnabled() && !com.folio.reader.ui.theme.LocalMotion.current.reduced
     val response = animateFloatAsState(if (selected) 1f else 0f,
-        rememberMotionAnimation(MotionKey.SegmentedIndicator), label = "settingsSignal")
+        if (motion) rememberMotionAnimation(MotionKey.SegmentedIndicator) else androidx.compose.animation.core.snap(),
+        label = "settingsSignal")
     return clip(shape).drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         onDrawBehind {

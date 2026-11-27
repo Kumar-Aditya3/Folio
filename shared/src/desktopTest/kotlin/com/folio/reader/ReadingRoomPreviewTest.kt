@@ -127,7 +127,7 @@ class ReadingRoomPreviewTest {
             "chapters" to { Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 repeat(3) { index -> ChapterRow(MangaChapter("ch$index", manga.id, "preview", "Chapter ${index + 1}",
                     read = index == 0, chapterNumber = (index + 1).toFloat()), null, false,
-                    index == 2, false, {}, {}, {}, {}, {}, {}, {}, {}) }
+                     index == 2, false, {}, {}, {}, {}, {}, {}, {}, {}, {}) }
             } },
             "home" to { HomeScreen(HomeUiState(loaded = true, hasBooks = true, readingDesk = true,
                 todayMinutes = 32, streakDays = 12, week = week, candidates = books.takeLast(2),

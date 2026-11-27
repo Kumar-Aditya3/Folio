@@ -2,7 +2,9 @@ package com.folio.reader.nav
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +19,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.folio.reader.AppGraph
 import com.folio.reader.epub.repairStoredChapterTitles
 import com.folio.reader.model.Book
+import com.folio.reader.model.DocumentFormat
 import com.folio.reader.settings.normalized
 import com.folio.reader.settings.overriddenFields
 import com.folio.reader.ui.book.BookDetailScreen
@@ -33,6 +38,8 @@ import com.folio.reader.ui.document.DocumentReaderViewModel
 import com.folio.reader.ui.reader.ReaderScreen
 import com.folio.reader.ui.reader.ReaderViewModel
 import com.folio.reader.ui.search.SearchScreen
+import com.folio.reader.ui.theme.LocalMotion
+import com.folio.reader.ui.theme.rememberMotionEnabled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -262,16 +269,18 @@ private fun ReaderRouteContent(
     val onResolveResource: suspend (String, String) -> String? =
         remember(graph, book.id) { { href, src -> graph.contentProvider.resolveResource(book.id, href, src) } }
 
-    // Physical/gesture back must do exactly what the chrome back arrow does: close the
-    // book (end the session, persist position) and then run the route's [onBackPress],
-    // which is FolioNavHost's popToTab(LIBRARY). One shared lambda keeps the two paths
-    // identical. Without this handler the reader registered none, so system back fell
-    // through to MainActivity's PredictiveBackHandler -> popBackStack(), which pops to
-    // whatever tab sits under the reader (Home when opened from Home) instead of the
-    // Library. A BackHandler here is the deepest active interceptor, so it wins over the
-    // host-level handler for as long as the reader is on screen.
+    // Register before ReaderScreen so its preview and tool handlers dismiss first.
     val onReaderBack = { viewModel.closeBook { onBackPress() } }
-    BackHandler(onBack = onReaderBack)
+    var backProgress by remember(book.id) { mutableStateOf(0f) }
+    val spatialMotion = rememberMotionEnabled() && !LocalMotion.current.reduced
+    PredictiveBackHandler { gesture ->
+        try {
+            gesture.collect { if (spatialMotion) backProgress = it.progress }
+            onReaderBack()
+        } finally {
+            backProgress = 0f
+        }
+    }
 
     ReaderScreen(
         reflectionInvitation = reflectionInvitation,
@@ -331,6 +340,9 @@ private fun ReaderRouteContent(
         onRemoveNote = { viewModel.removeNote(it) },
         onAddNote = { viewModel.addNote(it) },
         onSetHighlightNote = { id, text -> viewModel.setHighlightNote(id, text) },
+        onCommitHighlightNote = viewModel::setHighlightNote,
+        backProgress = backProgress,
+        inlineReadingReturn = true,
         onScrollProgress = { fraction -> viewModel.updateScrollProgress(fraction) },
         onChapterEnd = { viewModel.onChapterEnd() },
         onChapterStart = { viewModel.onChapterStart() },
@@ -357,9 +369,14 @@ private fun ReaderRouteContent(
                 spineIndex = spine
             )
         },
-        onNoteSelection = { chapterId, paragraph, text, note ->
+        onKeepPassage = { chapterId, paragraph, text, finish ->
             val spine = chapters.firstOrNull { it.id == chapterId }?.spineIndex ?: position?.spineIndex ?: 0
-            viewModel.addSelectionNote(chapterId, spine, paragraph, text, note)
+            viewModel.addHighlight("/$spine/$paragraph:0", "/$spine/$paragraph:end", text,
+                chapterId = chapterId, spineIndex = spine, onResult = { finish(it != null) })
+        },
+        onCommitSelectionNote = { chapterId, paragraph, text, note, finish ->
+            val spine = chapters.firstOrNull { it.id == chapterId }?.spineIndex ?: position?.spineIndex ?: 0
+            viewModel.addSelectionNote(chapterId, spine, paragraph, text, note, finish)
         },
         onRetryChapter = { viewModel.reloadChapter() },
         onLinkClick = { href -> viewModel.handleLinkClick(href) },
@@ -418,6 +435,51 @@ fun DocumentReaderRoute(
         )
     }
     val vmScope = viewModel.scope
+    val documentState by viewModel.state.collectAsState()
+    var restoringFile by remember(documentId) { mutableStateOf(false) }
+    var restoreError by remember(documentId) { mutableStateOf<String?>(null) }
+    val recoveryScope = rememberCoroutineScope()
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null && !restoringFile) {
+            restoringFile = true
+            restoreError = null
+            val office = documentState.document?.format in setOf(DocumentFormat.DOCX, DocumentFormat.ODT)
+            recoveryScope.launch {
+                try {
+                    val restored = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        val temp = java.io.File.createTempFile("folio-relink-", ".incoming", navModel.activity.cacheDir)
+                        try {
+                            val limit = if (office) com.folio.reader.importer.MAX_OFFICE_BYTES else com.folio.reader.importer.MAX_SOURCE_BYTES
+                            val input = navModel.activity.contentResolver.openInputStream(uri)
+                                ?: throw java.io.IOException("The selected file could not be opened")
+                            input.use { source -> temp.outputStream().use { output ->
+                                val buffer = ByteArray(65536)
+                                var written = 0L
+                                while (true) {
+                                    val count = source.read(buffer)
+                                    if (count < 0) break
+                                    written += count
+                                    if (written > limit) throw java.io.IOException("File is too large")
+                                    output.write(buffer, 0, count)
+                                }
+                            } }
+                            graph.documentImporter.restoreDocument(documentId, temp)
+                        } finally {
+                            temp.delete()
+                        }
+                    }
+                    if (restored) viewModel.open(documentId)
+                    else restoreError = "This isn't the original file. Select the same document to keep your reading position and bookmarks."
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    restoreError = "Couldn't restore this file. Check that it is available and try again."
+                } finally {
+                    restoringFile = false
+                }
+            }
+        }
+    }
     LaunchedEffect(documentId) {
         viewModel.open(documentId)
     }
@@ -438,7 +500,11 @@ fun DocumentReaderRoute(
         // §17 morph landing. Unconditional, unlike the EPUB reader's: this path is
         // pure Compose on both platforms, so there is no native surface whose paint
         // timing could disagree with the plate being dropped.
-        morphDocumentId = documentId
+        morphDocumentId = documentId,
+        directFixedPageJumps = true,
+        onLocateFile = { filePicker.launch(arrayOf("*/*")) },
+        restoringFile = restoringFile,
+        restoreError = restoreError,
     )
 }
 
@@ -506,6 +572,7 @@ fun BookDetailRoute(
             collectionRepository = graph.collectionRepository,
             tagRepository = graph.tagRepository,
             autoTagger = graph.autoTaggerService,
+            positionRepository = graph.positionRepository,
         ).also { vm ->
             // Seed at construction (during composition) so the shared cover/title
             // exist on the destination's first frame and the morph has a target.
@@ -530,6 +597,10 @@ fun BookDetailRoute(
         onShareClick = { navModel.callbacks.onShareEpub(bookId) },
         onTagClick = { onOpenTags() },
         onSeriesClick = { },
-        onCollectionClick = { }
+        onCollectionClick = { },
+        onOpenRelatedBook = { related ->
+            com.folio.reader.ui.book.BookHandoff.offer(related)
+            navModel.navController?.navigate(FolioDestination.bookDetail(related.id))
+        },
     )
 }

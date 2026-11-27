@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.folio.reader.model.BookStatus
 import com.folio.reader.nav.FolioNavModelImpl
 import com.folio.reader.statistics.Scope
+import com.folio.reader.ui.manga.mangaSourceLabel
 import com.folio.reader.ui.theme.FolioTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -93,7 +94,7 @@ fun SettingsStatsScreen(navModel: FolioNavModelImpl, onBack: () -> Unit) {
     val extensionExcluded = exclusions.count { it.first == Scope.EXTENSION }
     val sources = manga.groupBy { it.sourceId }
         .map { (sourceId, entries) ->
-            ExcludeOption(Scope.MANGA_SOURCE, sourceId.toString(), entries.first().sourceName)
+            ExcludeOption(Scope.MANGA_SOURCE, sourceId.toString(), mangaSourceLabel(sourceId, entries.first().sourceName))
         }
     val extensionOptions = extensions.map {
         ExcludeOption(Scope.EXTENSION, it.pkgName, it.lang?.let { lang -> "${it.name} ($lang)" } ?: it.name)
@@ -103,9 +104,8 @@ fun SettingsStatsScreen(navModel: FolioNavModelImpl, onBack: () -> Unit) {
         // One editorial lead instead of a trailing footnote: it sets up what every row below
         // does before the reader taps one, rather than explaining after the fact.
         Text(
-            "Excluded titles leave your statistics and every Home suggestion — but stay in your " +
-                "library, search and the reader, and keep recording progress. Excluding a manga, " +
-                "source or extension also keeps it out of Discover.",
+            "Excluded titles and their passages stay out of Stats, and the titles stay out of Home suggestions. " +
+                "Progress and saved passages are kept. Excluding a comic, source or extension also keeps it out of Discover.",
             style = FolioTheme.typography.bodyMedium,
             color = FolioTheme.colors.onSurfaceVariant,
         )
@@ -121,9 +121,9 @@ fun SettingsStatsScreen(navModel: FolioNavModelImpl, onBack: () -> Unit) {
             }
         }
 
-        ExclusionSection("Manga", FolioTheme.colors.accentDiscovery) {
+        ExclusionSection("Comics", FolioTheme.colors.accentDiscovery) {
             ExclusionRow(
-                "Manga & categories",
+                "Comics & categories",
                 "$mangaExcluded of ${manga.size} · $categoryExcluded categories"
             ) { dialog = ExcludeDialog.MANGA_CATEGORIES }
             ExclusionRow("Sources", "$sourceExcluded of ${sources.size}") { dialog = ExcludeDialog.SOURCES }
@@ -154,7 +154,7 @@ fun SettingsStatsScreen(navModel: FolioNavModelImpl, onBack: () -> Unit) {
                 ExcludeDialog.TAGS_COLLECTIONS -> "Excluded tags & collections"
                 ExcludeDialog.SERIES -> "Excluded series"
                 ExcludeDialog.STATUSES -> "Excluded statuses"
-                ExcludeDialog.MANGA_CATEGORIES -> "Excluded manga & categories"
+                ExcludeDialog.MANGA_CATEGORIES -> "Excluded comics & categories"
                 ExcludeDialog.SOURCES -> "Excluded sources"
                 ExcludeDialog.EXTENSIONS -> "Excluded extensions"
             },

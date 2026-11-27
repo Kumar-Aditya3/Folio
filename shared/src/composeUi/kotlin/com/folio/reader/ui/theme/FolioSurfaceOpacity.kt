@@ -361,7 +361,7 @@ internal fun readerPanelAlpha(knob: Float, canBlur: Boolean): Float {
 val FolioTheme.readerPanelVeilAlpha: Float
     @Composable
     get() = readerPanelAlpha(LocalFolioSurfaceOpacity.current.readerChrome,
-        com.folio.reader.ui.components.glassBlurred())
+        !LocalFolioAndroidAppearance.current && com.folio.reader.ui.components.glassBlurred())
 
 /**
  * How much *weight* a glass surface carries — the perceptual depth plane it sits

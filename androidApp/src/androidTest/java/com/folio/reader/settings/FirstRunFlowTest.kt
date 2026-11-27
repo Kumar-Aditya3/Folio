@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.folio.reader.ui.theme.AppPalette
 import com.folio.reader.ui.theme.FolioTheme
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -17,50 +18,50 @@ import java.util.UUID
 
 class FirstRunFlowTest {
     @get:Rule val compose = createComposeRule()
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val preferenceName = "first_run_test_${UUID.randomUUID()}"
 
-    @Test fun welcomePrecedesEveryChoiceAndOnlyFinishCompletesTheInstall() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val preferenceName = "first_run_test_${UUID.randomUUID()}"
+    @After fun clearPreferences() {
+        context.getSharedPreferences(preferenceName, 0).edit().clear().commit()
+    }
+
+    @Test fun cancelledPickerAndOptionalPreviewLeaveBothAcquisitionActionsAvailable() {
         val state = FirstRunState(context, preferenceName, freshInstallation = true)
-        try {
-            compose.setContent {
-                FolioTheme.AppTheme(palette = AppPalette.WARM) {
-                    if (state.pending) FirstRunWizard(state.step, { state.moveTo(state.step.next()) },
-                        { state.moveTo(state.step.previous()) }, state::finish) { Text("Optional choices for ${it.name}") }
-                    else Text("Home mounted after setup")
-                }
+        var pickRequests = 0
+        var browseRequests = 0
+        compose.setContent {
+            FolioTheme.AppTheme(palette = AppPalette.WARM) {
+                if (state.pending) FirstRunSetup(ReaderSettings(), state, {},
+                    onAddContent = { pickRequests++ },
+                    onBrowseManga = { browseRequests++; state.finish() })
+                else Text("Setup complete")
             }
-            compose.onNodeWithText("Welcome").assertIsDisplayed()
-            compose.onNodeWithContentDescription("Folio").assertIsDisplayed()
-            compose.onNodeWithText("Choose my setup").performClick()
-            compose.onNodeWithText(FirstRunStep.Appearance.title).assertIsDisplayed()
-            compose.onNodeWithText("Continue").performClick()
-            compose.onNodeWithText(FirstRunStep.Echoes.title).assertIsDisplayed()
-            compose.onNodeWithText("Back").performClick()
-            compose.onNodeWithText(FirstRunStep.Appearance.title).assertIsDisplayed()
-            assertTrue(FirstRunState(context, preferenceName, freshInstallation = false).pending)
-            for (expected in listOf(FirstRunStep.Echoes, FirstRunStep.Narration, FirstRunStep.Notifications, FirstRunStep.Ready)) {
-                compose.onNodeWithText("Continue").performClick()
-                compose.onNodeWithText(expected.title).assertIsDisplayed()
-            }
-            assertTrue(state.pending)
-            compose.onNodeWithText("Start reading").performClick()
-            compose.runOnIdle { assertFalse(state.pending) }
-            compose.onNodeWithText("Home mounted after setup").assertIsDisplayed()
-            assertFalse(FirstRunState(context, preferenceName, freshInstallation = true).pending)
-        } finally {
-            context.getSharedPreferences(preferenceName, 0).edit().clear().commit()
         }
+        compose.onNodeWithContentDescription("Folio").assertIsDisplayed()
+        compose.onNodeWithText("Add a book or document").performClick()
+        compose.runOnIdle {
+            assertEquals(1, pickRequests)
+            assertEquals(0, browseRequests)
+            assertTrue(state.pending)
+        }
+        compose.onNodeWithText("Browse comics").assertIsDisplayed()
+        compose.onNodeWithText("Preview a page").performScrollTo().performClick()
+        compose.onNodeWithText("Add a book or document").assertDoesNotExist()
+        compose.onNodeWithText("Back to welcome").performScrollTo().performClick()
+        compose.onNodeWithText("Add a book or document").assertIsDisplayed()
+        compose.onNodeWithText("Browse comics").performClick()
+        compose.runOnIdle { assertEquals(1, browseRequests) }
+        compose.onNodeWithText("Setup complete").assertIsDisplayed()
+        assertFalse(FirstRunState(context, preferenceName, freshInstallation = true).pending)
     }
 
     @Test fun lightAndDarkChoicesApplyToBothTheAppAndTheReadingPage() {
-        var selected = com.folio.reader.settings.ReaderSettings()
+        var selected = ReaderSettings()
+        val state = FirstRunState(context, preferenceName, freshInstallation = true).apply { showPreview(true) }
         compose.setContent {
             var settings by remember { mutableStateOf(selected) }
             FolioTheme.AppTheme(palette = AppPalette.byId(settings.appThemeId)) {
-                FirstRunWizard(FirstRunStep.Appearance, {}, {}, {}) {
-                    FirstRunAppearance(settings) { settings = it; selected = it }
-                }
+                FirstRunSetup(settings, state, { settings = it; selected = it }, {}, {})
             }
         }
         compose.onNodeWithText("Dark", substring = false).performClick()
@@ -75,15 +76,20 @@ class FirstRunFlowTest {
         }
     }
 
-    @Test fun useDefaultsDoesNotRequireModelDownloadsOrNotificationPermission() {
-        var completed = false
+    @Test fun legacyFeatureStepResumesAtWelcomeAndNotNowSkipsWithoutAcquisition() {
+        context.getSharedPreferences(preferenceName, 0).edit().putBoolean("started", true)
+            .putInt("step", 4).commit()
+        val state = FirstRunState(context, preferenceName, freshInstallation = false)
+        assertTrue(state.pending)
         compose.setContent {
             FolioTheme.AppTheme(palette = AppPalette.WARM) {
-                FirstRunWizard(FirstRunStep.Welcome, { error("Defaults must not enter a feature step") }, {},
-                    { completed = true }) { Text("No downloads started") }
+                if (state.pending) FirstRunSetup(ReaderSettings(), state, {},
+                    { error("Skip must not launch the picker") }, { error("Skip must not launch Browse") })
+                else Text("Setup complete")
             }
         }
-        compose.onNodeWithText("Use defaults").performClick()
-        compose.runOnIdle { assertTrue(completed) }
+        compose.onNodeWithText("Welcome to Folio").assertIsDisplayed()
+        compose.onNodeWithText("Not now").performScrollTo().performClick()
+        compose.onNodeWithText("Setup complete").assertIsDisplayed()
     }
 }

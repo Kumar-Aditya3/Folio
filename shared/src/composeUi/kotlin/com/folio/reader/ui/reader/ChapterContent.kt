@@ -246,6 +246,7 @@ fun ChapterContent(
             // Real error from the loader (missing file, parse failure) — not a
             // transient blank, so opening a book no longer flashes this state.
             loadError != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                LaunchedEffect(loadError) { onContentReady() }
                 val retry = onRetry
                 com.folio.reader.ui.components.EmptyState(
                     icon = Icons.Filled.Warning,
@@ -268,6 +269,7 @@ fun ChapterContent(
             html.isBlank() && !windowed && !contentArrived && !retainBrowser ->
                 ReaderLoadingPage(settings, Modifier.fillMaxSize())
             html.isBlank() && !windowed && !retainBrowser -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                LaunchedEffect(Unit) { onContentReady() }
                 val next = onNextChapter
                 com.folio.reader.ui.components.EmptyState(
                     icon = Icons.AutoMirrored.Filled.MenuBook,

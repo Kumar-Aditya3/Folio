@@ -14,7 +14,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.folio.reader.ui.theme.*
 
@@ -30,21 +33,34 @@ fun FolioNavigationRail(items: List<FolioNavigationItem>, selectedIndex: Int, on
     val chrome = rememberFolioChromeMaterial()
     val elements = FolioTheme.elements
     val shape = RoundedCornerShape(24.dp)
+    val android = LocalFolioAndroidAppearance.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val fill = FolioTheme.surfaceOpacity.chromeFill(glassBlurred() && !suppressBlur)
     val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     val position by animateFloatAsState(selectedIndex.coerceIn(items.indices).toFloat(),
         if (motion) rememberMotionAnimation(MotionKey.SegmentedIndicator) else snap(), label = "railSelection")
     val itemHeight = (76f * density.fontScale.coerceIn(1f, 1.5f)).dp
-    val ink = legibleOn(elements.action, elements.chrome, elements.ink)
+    val stain = navigationRibbonTint(elements.action)
+    val ink = legibleOn(elements.action, if (android) elements.selection else elements.chrome, elements.ink)
     CompositionLocalProvider(LocalMaterialEdgeTint provides false) {
-    Column(modifier.width(navigationRailWidth(density.fontScale).dp)
-        .folioVeil(shape, fillColor = chrome.plane,
-            fillAlpha = FolioTheme.surfaceOpacity.chromeFill(glassBlurred() && !suppressBlur),
+    val material = if (android) Modifier.folioNavigationGlass(shape, chrome.plane.copy(alpha = fill), suppressBlur)
+        else Modifier.folioVeil(shape, fillColor = chrome.plane, fillAlpha = fill,
             glass = GlassSpec.Control.copy(blurEnabled = !suppressBlur), weight = chrome.weight,
             edge = FolioEdgeRole.Chrome, castShadow = false, opticalShape = shape)
+    Column(modifier.width(navigationRailWidth(density.fontScale).dp).then(material)
         .padding(8.dp).verticalScroll(rememberScrollState()).selectableGroup().drawWithCache {
             onDrawBehind {
-                if (selectedIndex in items.indices) drawRoundRect(elements.action.copy(alpha = .13f),
-                    Offset(0f, position * itemHeight.toPx()), Size(size.width, itemHeight.toPx()), CornerRadius(18.dp.toPx()))
+                if (selectedIndex in items.indices) {
+                    val top = position * itemHeight.toPx()
+                    drawRoundRect(if (android) stain else elements.action.copy(alpha = .13f),
+                        Offset(0f, top), Size(size.width, itemHeight.toPx()), CornerRadius(18.dp.toPx()))
+                    if (android) {
+                        val x = if (rtl) size.width - 3.dp.toPx() else 3.dp.toPx()
+                        val mid = top + itemHeight.toPx() / 2f
+                        drawLine(ink, Offset(x, mid - 9.dp.toPx()), Offset(x, mid + 9.dp.toPx()),
+                            strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                }
             }
         }) {
         items.forEachIndexed { index, item ->

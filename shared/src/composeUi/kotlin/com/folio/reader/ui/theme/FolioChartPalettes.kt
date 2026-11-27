@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.Color
  * Variations stay within that material's authored hues; Classic remains achromatic.
  */
 private val authoredChartPalettes = mapOf(
+    "paper-ink-true" to listOf(0xFF315B46, 0xFF793F57, 0xFF41616B, 0xFF76561E, 0xFF49376B, 0xFF9C4631, 0xFF202B23, 0xFF726E60).map { Color(it) },
+    "paper-ink-false" to listOf(0xFF8CC6A3, 0xFFD8A6C3, 0xFFA1C0C6, 0xFFD7BF85, 0xFFC8ABD9, 0xFFE8A184, 0xFFF0EEE1, 0xFF7A9987).map { Color(it) },
     "gallery-true" to listOf(0xFF2E5D8A, 0xFF4F6C3C, 0xFF7E601C, 0xFF661734, 0xFF2C2618, 0xFF966174, 0xFF1F3040, 0xFF331721).map { Color(it) },
     "gallery-false" to listOf(0xFF9BCDEB, 0xFFE8A4BC, 0xFF9BD6BE, 0xFFF2C465, 0xFF8B774A, 0xFF5E8078, 0xFFF1E1BF, 0xFFEED5DE).map { Color(it) },
     "manuscript-true" to listOf(0xFF87542E, 0xFF2B6A69, 0xFF9A3D76, 0xFF473C87, 0xFF3E2A30, 0xFF8178A8, 0xFF383155, 0xFF283E3A).map { Color(it) },

@@ -348,7 +348,7 @@ class MangaLibraryViewModel(
 
     /** Commits the manga captured when this picker was opened. */
     suspend fun applyBulkCategories(categoryIds: Set<String>) {
-        val ids = checkNotNull(bulkPickerMangaIds) { "No manga are selected." }
+        val ids = checkNotNull(bulkPickerMangaIds) { "No comics are selected." }
         val target = categoryIds.ifEmpty {
             setOf(requireNotNull(categoryRepo.defaultCategory()) { "No default category is available." }.id)
         }

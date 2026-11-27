@@ -1,6 +1,8 @@
 package com.folio.reader
 
 import com.folio.reader.manga.MangaEntry
+import com.folio.reader.manga.MangaChapter
+import com.folio.reader.manga.MangaNote
 import com.folio.reader.model.Book
 import com.folio.reader.model.ReaderPassageTarget
 import com.folio.reader.model.RevisitItem
@@ -97,7 +99,7 @@ class RevisitCompletionTest {
     }
 
     @Test
-    fun destinationLabelsNeverPromiseAMangaPageJump() {
+    fun defaultDestinationLabelsDontPromiseAnUnwiredMangaPageJump() {
         val base = RevisitDisplayItem(marker("label", 1_000), book, chapter = null,
             sourceSnippet = "A note", note = null, readerTarget = ReaderPassageTarget(book.id, 2, "saved"))
         assertEquals("Open saved passage", base.openLabel)
@@ -106,5 +108,25 @@ class RevisitCompletionTest {
         val manga = MangaEntry("manga", 1L, "Source", "manga", "A Series")
         assertEquals("Open series details", base.copy(book = null, manga = manga, readerTarget = null,
             locationLabel = "Chapter 2 - Page 17").openLabel)
+    }
+
+    @Test
+    fun mangaNoteRetainsItsExactChapterAndZeroBasedPage() = runBlocking<Unit> {
+        val manga = MangaEntry("manga", 1L, "Source", "manga", "A Series")
+        val note = MangaNote("saved", manga.id, "chapter", 16, "A saved thought")
+        val item = marker("manga-note", 1_000).copy(bookId = manga.id, chapterId = note.chapterId, sourceId = note.id)
+        val vm = RevisitItemsViewModel(
+            getUnresolvedRevisitItems = { MutableStateFlow(listOf(item)) },
+            resolveRevisitItem = {}, getBook = { null }, getChaptersForBook = { emptyList() },
+            getHighlight = { null }, getBookmark = { null }, getNote = { null }, getManga = { manga },
+            getMangaChapters = { listOf(MangaChapter("chapter", manga.id, "/2", "Chapter 2", lastPageRead = 4)) },
+            getMangaNote = { note },
+        )
+        try {
+            val target = withTimeout(5_000) { vm.unresolvedItems().first().single() }
+            assertEquals("chapter", target.mangaChapterId)
+            assertEquals(16, target.mangaPageIndex)
+            assertEquals("Chapter 2 \u00B7 Page 17", target.locationLabel)
+        } finally { vm.close() }
     }
 }

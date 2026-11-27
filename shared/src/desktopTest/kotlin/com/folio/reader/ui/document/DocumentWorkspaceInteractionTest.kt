@@ -8,6 +8,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -103,5 +104,39 @@ class DocumentWorkspaceInteractionTest {
                 assertTrue(labels.any { it.contains("not available") })
             } finally { scene.close() }
         }
+    }
+
+    @Test fun pdfPreviewShowsImageOnlyWhenAThumbnailExists() = SwingUtilities.invokeAndWait {
+        val origin = DocumentNavigationPoint(DocumentLocator.FixedPage(pageIndex = 2), .5)
+        val thumbnail = ImageBitmap(12, 16)
+        val target = DocumentNavigationPoint(DocumentLocator.FixedPage(pageIndex = 0), 0.0)
+        var state by mutableStateOf(DocumentReaderState(
+            document = Document("doc", "Document", "doc.pdf", DocumentFormat.PDF, "application/pdf", "hash", 10),
+            loadState = DocumentReaderLoadState.Ready(DocumentReaderContent.Pdf("not-decoded")),
+            currentPage = 2, pageCount = 5))
+        var selected: Float? = null
+        val scene = ImageComposeScene(393, 852) {
+            FolioTheme.MaterialTheme(darkTheme = true) {
+                DocumentReaderWorkspace(ReaderTool.Pages, state, {}, {}, { selected = it }, {},
+                    onCancelPreview = {}, onReadHere = {}, onRemoveBookmark = {}, settings = DocumentSettings(),
+                    onSettingsChange = {}, onOpenFullSettings = {}, globalSettings = ReaderSettings(),
+                    onMode = {}, onRotate = {}, onResetZoom = {},
+                    fixedPageThumbnail = { index -> thumbnail.takeIf { index == 0 } })
+            }
+        }
+        var frame = 0L
+        fun render() = repeat(10) { Snapshot.sendApplyNotifications(); scene.render(frame++ * 100_000_000L).close() }
+        fun nodes() = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
+        try {
+            render()
+            val direct = nodes().first { node -> node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Read page" } }
+            assertNotNull(direct.config.getOrNull(SemanticsActions.OnClick)?.action).invoke()
+            assertNotNull(selected)
+            state = state.copy(preview = DocumentNavigationPreview(origin, target, "Page 1", thumbnail = thumbnail))
+            render()
+            assertTrue(nodes().any { "Page 1 thumbnail" in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() })
+            assertTrue(nodes().any { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Read here" } })
+        } finally { scene.close() }
     }
 }

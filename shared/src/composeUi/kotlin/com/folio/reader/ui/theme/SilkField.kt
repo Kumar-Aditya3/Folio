@@ -270,7 +270,10 @@ fun Modifier.folioSilkBackground(
     // while still leaving a correct still picture for the brief moment before the shader paints.
     // With [blooms] off there is nothing left on this layer that moves, so the clock is dropped
     // too rather than ticking for a picture that cannot change.
-    val animate = rememberMotionEnabled() && !LocalMotion.current.reduced && !forceStatic && blooms && emphasis > 0f
+    val motion = LocalMotion.current
+    val speed = motion.fieldSpeedFactor
+    val animate = !forceStatic && blooms && emphasis > 0f && speed > 0f &&
+        rememberMotionEnabled() && !motion.reduced
 
     // This modifier is now the **base** ground-plane layer only: a vertical ramp plus soft
     // drifting blooms. The per-theme Mirage animation is a separate opaque composable stacked
@@ -282,7 +285,8 @@ fun Modifier.folioSilkBackground(
     // outright when motion is off, so reduce-motion costs nothing rather than a still frame
     // per tick.
     val phases: State<List<Float>> = if (animate) {
-        rememberSlowPhases(FIELD_PERIODS_MS, tickMs = FIELD_TICK_MS)
+        val periods = remember(speed) { FIELD_PERIODS_MS.map { (it / speed).toLong().coerceAtLeast(1L) } }
+        rememberSlowPhases(periods, tickMs = FIELD_TICK_MS)
     } else {
         remember { mutableStateOf(FIELD_PERIODS_MS.map { 0f }) }
     }

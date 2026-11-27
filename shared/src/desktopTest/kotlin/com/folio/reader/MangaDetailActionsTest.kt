@@ -9,6 +9,7 @@ import com.folio.reader.manga.MangaDownloadStorage
 import com.folio.reader.manga.MangaEntry
 import com.folio.reader.ui.manga.ChapterFilter
 import com.folio.reader.ui.manga.MangaDetailViewModel
+import com.folio.reader.ui.manga.DownloadsViewModel
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -17,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MangaDetailActionsTest {
@@ -37,7 +39,7 @@ class MangaDetailActionsTest {
         try {
             vm.manga.value = manga
             // No downloadStates collector: cancellation must use the repository, not a stale UI snapshot.
-            vm.cancelAllDownloads()
+            vm.cancelDownloads(rows.mapTo(mutableSetOf()) { it.id })
             withTimeout(3_000) { storage.deleted.first { it.size == 3 } }
             withTimeout(3_000) { queue.rows.first { it.size == 5 } }
 
@@ -85,6 +87,63 @@ class MangaDetailActionsTest {
         } finally {
             vm.scope.cancel()
         }
+    }
+
+    @Test fun selectShownAndBulkActionsDoNotTouchChaptersHiddenByFilter() = runBlocking {
+        val finished = MangaChapter("finished", manga.id, "/finished", "Finished", read = true)
+        val visible = MangaChapter("visible", manga.id, "/visible", "Unread")
+        listOf(finished, visible).forEach { chapters.chapters[it.id] = it }
+        val vm = viewModel()
+        try {
+            vm.manga.value = manga
+            vm.chapters.value = listOf(finished, visible)
+            vm.toggleChapterSelection(finished.id)
+            vm.setChapterFilter(ChapterFilter.UNREAD)
+            assertFalse(vm.chapterSelectionMode.value)
+            vm.selectShownChapters(vm.applyFilter(vm.chapters.value))
+            assertEquals(setOf(visible.id), vm.selectedChapterIds.value)
+            vm.bulkMarkRead(true, vm.selectedChapterIds.value)
+            withTimeout(2_000) { vm.selectedChapterIds.first { it.isEmpty() } }
+            assertEquals(listOf(visible.id to true), chapters.readMarks.toList())
+        } finally { vm.scope.cancel() }
+    }
+
+    @Test fun removingFinishedCopiesDoesNotRemovePendingOrUnconfirmedChapters() = runBlocking {
+        val confirmed = MangaChapter("confirmed", manga.id, "/a", "A", downloadedPages = 10)
+        val pending = MangaChapter("pending", manga.id, "/b", "B")
+        val untouched = MangaChapter("untouched", manga.id, "/c", "C", downloadedPages = 10)
+        val all = listOf(confirmed, pending, untouched)
+        all.forEach { chapters.chapters[it.id] = it }
+        val queue = QueueRepo(listOf(
+            MangaDownload(confirmed.id, manga.id, confirmed.id, MangaDownloadStatus.DOWNLOADED),
+            MangaDownload(pending.id, manga.id, pending.id, MangaDownloadStatus.DOWNLOADING),
+        ))
+        val storage = RecordingStorage()
+        val vm = viewModel(queue, storage)
+        try {
+            vm.manga.value = manga
+            vm.chapters.value = all
+            vm.deleteDownloads(setOf(confirmed.id, pending.id))
+            withTimeout(2_000) { queue.rows.first { rows -> rows.none { it.id == confirmed.id } } }
+            assertEquals(listOf(pending.id), queue.rows.value.map { it.id })
+            assertEquals(listOf("1_current/confirmed"), storage.deleted.value)
+        } finally { vm.scope.cancel() }
+    }
+
+    @Test fun retryDownloadKeepsPartialFilesAndRestartsTheFailedQueueEntry() = runBlocking {
+        val failed = MangaDownload("retry", manga.id, "retry", MangaDownloadStatus.ERROR,
+            totalPages = 10, downloadedPages = 4, error = "Offline")
+        val queue = QueueRepo(listOf(failed))
+        val storage = RecordingStorage()
+        val backend = MangaReaderProgressTest.FakeBackend(emptyMap())
+        val vm = DownloadsViewModel(queue, MangaReaderProgressTest.FakeMangaRepo(), chapters,
+            MangaDownloadManager(backend, queue, chapters, storage))
+        try {
+            vm.retry(failed.id)
+            val updated = withTimeout(2_000) { queue.rows.first { it.single().status == MangaDownloadStatus.QUEUED } }
+            assertEquals(failed.copy(status = MangaDownloadStatus.QUEUED, error = null), updated.single())
+            assertTrue(storage.deleted.value.isEmpty())
+        } finally { vm.scope.cancel() }
     }
 
     private fun viewModel(queue: QueueRepo = QueueRepo(emptyList()), storage: RecordingStorage = RecordingStorage()): MangaDetailViewModel {

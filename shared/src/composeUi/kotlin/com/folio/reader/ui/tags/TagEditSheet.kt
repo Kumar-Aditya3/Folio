@@ -116,7 +116,7 @@ internal fun TagDetailView(
                 Text(
                     "${detail.books.size} book${if (detail.books.size != 1) "s" else ""} \u00B7 ${detail.highlights.size} highlight${if (detail.highlights.size != 1) "s" else ""}",
                     style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)
-                Text("Manga assignments are not shown here. Find them in series details.",
+                Text("Tags on comics are not shown here. Find them in series details.",
                     style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
                 FolioRule()
             }
@@ -150,10 +150,8 @@ internal fun TagDetailView(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                book.title,
+                                book.displayTitle,
                                 style = FolioTheme.typography.bodyLarge,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 book.displayAuthor,
@@ -198,17 +196,15 @@ internal fun TagDetailView(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             "\u201C${hw.highlight.selectedText}\u201D",
-                            style = FolioTheme.typography.bodyMedium,
+                            style = FolioTheme.typography.quote,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            hw.book.title,
+                            hw.book.displayTitle,
                             style = FolioTheme.typography.bodySmall,
                             color = FolioTheme.colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
                         )
                         Text(if (hw.highlight.startLocator.isNotBlank()) "Open saved passage" else "Open chapter",
                             style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant,
@@ -395,7 +391,7 @@ internal fun DeleteTagDialog(
         onDismissRequest = onDismiss,
         title = "Delete \u201C${tag.name}\u201D?",
     ) {
-        Text("This removes the tag from books, highlights and manga series, including manga assignments not counted in this index. This cannot be undone.")
+        Text("This removes the tag from books, highlights and comic series, including assignments not counted in this index. This cannot be undone.")
         Row(
             modifier = Modifier
                 .fillMaxWidth()

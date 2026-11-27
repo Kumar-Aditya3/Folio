@@ -1,7 +1,7 @@
 package com.folio.reader
 
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.folio.reader.settings.BookReaderSettings
@@ -21,24 +21,26 @@ class ReaderFlowTest {
 
     private val graph get() = FolioTestBase.graphOf(compose)
 
-    private fun showPanel(bookId: String) {
+    private fun showPanel() {
         // Chrome may already be up after openReader — an unconditional page tap
         // would toggle it away again. Probe first, then retry like a real user.
         var gearVisible = runCatching {
-            compose.onNodeWithContentDescription("Settings").assertExists()
+            compose.onNodeWithContentDescription("Reader tools").assertExists()
         }.isSuccess
         var attempts = 0
         while (!gearVisible && attempts < 3) {
             FolioTestBase.tapReaderPage()
             Thread.sleep(400)
             gearVisible = runCatching {
-                compose.onNodeWithContentDescription("Settings").assertExists()
+                compose.onNodeWithContentDescription("Reader tools").assertExists()
             }.isSuccess
             attempts++
         }
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithContentDescription("Reader tools").performClick()
+        compose.waitUntil(8000) { runCatching { compose.onNodeWithText("Settings").assertExists() }.isSuccess }
+        compose.onNodeWithText("Settings").performClick()
         compose.waitUntil(8000) {
-            runCatching { compose.onNodeWithText("Applies to:").assertExists() }.isSuccess
+            runCatching { compose.onNodeWithText("Text size").assertExists() }.isSuccess
         }
     }
 
@@ -52,7 +54,7 @@ class ReaderFlowTest {
         try {
             FolioTestBase.db { graph.settingsRepository.deleteBookSettings(book.id) }
             compose.openReader(book.id)
-            showPanel(book.id)
+            showPanel()
             compose.onNodeWithText("A+").performClick()
 
             val changed = FolioTestBase.poll {
@@ -75,6 +77,31 @@ class ReaderFlowTest {
                 if (original == null) graph.settingsRepository.deleteBookSettings(book.id)
                 else graph.settingsRepository.saveBookSettings(book.id, original)
             }
+            seeded.close()
+        }
+    }
+
+    @Test
+    fun coverLandsAndSystemBackDismissesToolsBeforeLeavingTheReader() {
+        val seeded = compose.firstBookOrSeed()
+        val source = FolioTestBase.currentRoute(compose)
+        try {
+            compose.openReader(seeded.book.id)
+            compose.waitUntil(8000) {
+                runCatching {
+                    compose.onNodeWithTag("reader-page").assertExists()
+                    compose.onNodeWithTag("reader-cover-landing").assertDoesNotExist()
+                }.isSuccess
+            }
+            showPanel()
+            FolioTestBase.device.pressBack()
+            compose.waitUntil(8000) {
+                runCatching { compose.onNodeWithText("Text size").assertDoesNotExist() }.isSuccess
+            }
+            compose.awaitRoute("reader/")
+            FolioTestBase.device.pressBack()
+            compose.waitUntil(8000) { FolioTestBase.currentRoute(compose) == source }
+        } finally {
             seeded.close()
         }
     }

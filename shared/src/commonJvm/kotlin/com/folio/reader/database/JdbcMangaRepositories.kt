@@ -842,7 +842,7 @@ class JdbcMangaCategoryRepository(private val db: Database) : com.folio.reader.m
                 conn.prepareStatement("UPDATE manga_library SET favorite = 1, updated_at = ? WHERE id = ?").use { stmt ->
                     stmt.setLong(1, Clock.System.now().toEpochMilliseconds())
                     stmt.setString(2, mangaId)
-                    check(stmt.executeUpdate() == 1) { "Manga is no longer available." }
+                    check(stmt.executeUpdate() == 1) { "This comic is no longer available." }
                 }
             }
             conn.prepareStatement("DELETE FROM manga_category_map WHERE manga_id = ?").use {

@@ -1,8 +1,10 @@
 package com.folio.reader.ui.document
 
+import androidx.compose.ui.graphics.ImageBitmap
 import com.folio.reader.database.Database
 import com.folio.reader.database.JdbcDocumentRepository
 import com.folio.reader.model.Document
+import com.folio.reader.model.DocumentBookmark
 import com.folio.reader.model.DocumentFormat
 import com.folio.reader.model.DocumentLocator
 import com.folio.reader.model.DocumentPosition
@@ -14,8 +16,10 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.test.assertNull
 import kotlinx.coroutines.Dispatchers
@@ -297,7 +301,7 @@ class DocumentReaderViewModelTest {
         reader.updateReflowableProgress(.25f, 20)
         val origin = assertNotNull(reader.state.value.navigationPoint())
         withTimeout(2_000) { repository.observePosition("preview-html").first { it?.normalizedProgress == origin.normalizedProgress } }
-        reader.previewProgress(.8f)
+        assertFalse(reader.previewProgress(.8f, fixedPageThumbnail = { null }))
         val preview = withTimeout(2_000) { reader.state.first { it.preview?.loading == false } }.preview
         assertTrue(assertNotNull(preview?.excerpt).contains("Paragraph"))
         assertEquals(origin.normalizedProgress, reader.state.value.normalizedProgress)
@@ -313,6 +317,46 @@ class DocumentReaderViewModelTest {
         assertEquals<DocumentLocator?>(origin.locator, reader.state.value.reflowableLocator)
         assertNotNull(reader.state.value.reflowableSeekRequest)
         Unit
+    }
+
+    @Test fun fixedPageChoicesWithoutThumbnailsOpenDirectlyAndRestoreTheOrigin() = runBlocking {
+        val id = "direct-pdf"
+        val original = File(platform.fileSystem.getDocumentDir(id), "original.pdf")
+            .apply { parentFile.mkdirs(); writeBytes(byteArrayOf(1)) }
+        repository.upsertDocument(document(id, DocumentFormat.PDF, original))
+        val reader = reader().also { it.open(id) }
+        awaitReady(reader)
+        reader.onPdfOpened(11)
+        reader.state.value.fixedPageNavigationRequest?.let { reader.onFixedPageNavigationApplied(it.nonce) }
+        reader.setCurrentPage(2)
+        val viewport = DocumentLocator.FixedPage(pageIndex = 2, normalizedX = -.08, normalizedY = .12)
+        reader.updateFixedPageViewport(viewport, 2f)
+        val origin = assertNotNull(reader.state.value.navigationPoint())
+
+        assertTrue(reader.previewProgress(.8f, origin, fixedPageThumbnail = { null }))
+        assertEquals(8, reader.state.value.currentPage)
+        assertNull(reader.state.value.preview)
+        assertEquals(origin, reader.state.value.returnPoint)
+        reader.returnToOrigin()
+        assertEquals(origin, reader.state.value.navigationPoint())
+        assertEquals(viewport, reader.state.value.fixedPageNavigationRequest?.locator)
+        assertEquals(2f, reader.state.value.fixedPageNavigationRequest?.zoom)
+        assertNull(reader.state.value.returnPoint)
+
+        val bookmark = DocumentBookmark("saved", id, DocumentLocator.FixedPage(pageIndex = 5), "Saved page")
+        assertTrue(reader.previewBookmark(bookmark, fixedPageThumbnail = { null }))
+        assertEquals(5, reader.state.value.currentPage)
+        assertEquals(origin, reader.state.value.returnPoint)
+        assertNull(reader.state.value.preview)
+        reader.returnToOrigin()
+
+        val thumbnail = ImageBitmap(12, 16)
+        assertFalse(reader.previewProgress(0f, fixedPageThumbnail = { page -> thumbnail.takeIf { page == 0 } }))
+        assertSame(thumbnail, reader.state.value.preview?.thumbnail)
+        assertEquals(origin, reader.state.value.navigationPoint())
+        reader.commitPreview()
+        assertEquals(0, reader.state.value.currentPage)
+        assertEquals(origin, reader.state.value.returnPoint)
     }
 
     private fun reader() = DocumentReaderViewModel(

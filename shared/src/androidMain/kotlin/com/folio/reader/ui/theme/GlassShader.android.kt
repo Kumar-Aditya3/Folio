@@ -48,6 +48,8 @@ actual fun Modifier.folioLiquidGlass(
     plateFieldTop: Color,
     plateFieldBottom: Color,
 ): Modifier {
+    // The Android shell uses captured backdrop glass, not a second painted film or synthetic gel.
+    if (LocalFolioAndroidAppearance.current) return this
     if (!enabled || intensity <= 0f || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         return this
     }

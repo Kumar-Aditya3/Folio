@@ -177,12 +177,21 @@ fun HomeScreen(
     onHeroCollapse: (Float, String?, Color?) -> Unit = { _, _, _ -> },
     topInset: Dp = 0.dp, // the masthead floats over the page; the host sizes the gap
     onOpenReview: ((com.folio.reader.model.ReaderPassageTarget) -> Unit)? = null,
+    hasLibraryTab: Boolean = false,
+    hasDocuments: Boolean = false,
+    onOpenDocuments: () -> Unit = onOpenLibrary,
+    onStartBook: (String) -> Unit = onOpenBook,
 ) {
     val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     val loadedAnimation = rememberMotionAnimation<Float>(MotionKey.ShelfFadeSwap)
     val bottomInset = LocalFolioBarInset.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val deskMinimumHeight = (maxHeight - topInset - bottomInset - 16.dp).coerceIn(420.dp, 760.dp)
+    val wideDesk = maxWidth >= 700.dp
+    val compactDesk = maxHeight - topInset - bottomInset < 540.dp
+    val deskMinimumHeight = (maxHeight - topInset - bottomInset - 24.dp).coerceIn(
+        if (wideDesk) 260.dp else 340.dp,
+        if (wideDesk) 380.dp else 500.dp,
+    )
     // §13.5: the geometry-matched skeleton dissolves into the loaded content
     // rather than hard-cutting to it. Keyed on the loaded flag and motion-gated,
     // so reduce-motion still swaps instantly.
@@ -192,13 +201,20 @@ fun HomeScreen(
         label = "homeLoaded",
     ) { loaded ->
     when {
-        !loaded -> HomeSkeleton(Modifier.padding(top = topInset))
-        !state.hasBooks && !state.hasManga ->
+        !loaded -> HomeSkeleton(Modifier.padding(top = topInset), desk = hasLibraryTab || state.readingDesk,
+            wide = wideDesk, compact = compactDesk)
+        !state.hasBooks && !state.hasManga && state.readingNow.isEmpty() ->
             Column(Modifier.fillMaxSize().padding(top = topInset, bottom = bottomInset).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 EmptyState(
                     icon = Icons.AutoMirrored.Outlined.MenuBook,
-                    headline = "Your library is empty — import an EPUB to start.",
-                    action = { Button(onClick = onImportClick) { Text("Import a book") } }
+                    headline = if (hasDocuments) "Your documents are in Library" else "A desk for what you read",
+                    body = if (hasDocuments) "Books and comics you read appear here. Find your files on the Documents shelf."
+                        else "Add a book or document, or browse the Comics shelf in Library.",
+                    action = {
+                        Button(onClick = if (hasDocuments) onOpenDocuments else onImportClick) {
+                            Text(if (hasDocuments) "Open Documents" else "Add a file")
+                        }
+                    }
                 )
                 Spacer(Modifier.height(24.dp))
                 com.folio.reader.tumble.TumbleHomeEntry(state, Modifier.padding(horizontal = FolioTokens.gutter))
@@ -299,12 +315,12 @@ fun HomeScreen(
                     onHeroCollapse(fraction, anchorItem?.title, heroTint ?: fallbackTint)
                 }
             }
-            // Secondary book shelves keep their details entry. The desk's primary action resumes.
+            // A cover on either shelf and the primary action share one reader target.
             val openItem: (ReadingNowItem) -> Unit = { item ->
                 when (item.kind) {
-                    HomeItemKind.BOOK -> onOpenBookDetail(item.id)
+                    HomeItemKind.BOOK -> if (item.deskAction() == DeskAction.START) onStartBook(item.id) else onOpenBook(item.id)
                     HomeItemKind.MANGA -> {
-                        val chapter = item.chapterId
+                        val chapter = item.chapterId?.takeIf { it.isNotBlank() }
                         if (chapter != null) onOpenMangaReader(item.id, chapter)
                         else onOpenMangaDetail(item.id)
                     }
@@ -346,18 +362,19 @@ fun HomeScreen(
                             minimumHeight = deskMinimumHeight,
                             tint = heroTint,
                             ambientColor = state.ambientColor,
+                            wide = wideDesk,
+                            compact = compactDesk,
                             onSelected = { deskSelectedKey = it.shelfKey() },
                             onOpenDetails = {
                                 if (it.kind == HomeItemKind.BOOK) onOpenBookDetail(it.id)
                                 else onOpenMangaDetail(it.id)
                             },
-                            onContinue = {
-                                if (it.kind == HomeItemKind.BOOK) onOpenBook(it.id) else openItem(it)
-                            },
-                            onOpenLibrary = onOpenLibrary,
+                            onContinue = openItem,
+                            onOpenLibrary = onOpenLibrary.takeUnless { hasLibraryTab },
                         )
                     } else {
-                        ReadingNowAnchor(anchorItem, mangaBackend, collapse, heroTint, climate, openItem, onOpenLibrary)
+                        ReadingNowAnchor(anchorItem, mangaBackend, collapse, heroTint, climate, openItem,
+                            onOpenLibrary.takeUnless { hasLibraryTab })
                     }
                     Spacer(Modifier.height(FolioTokens.spaceBeat))
                 }
@@ -552,7 +569,7 @@ private fun ReadingNowAnchor(
     heroTint: Color?,
     climate: ReadingClimate?,
     onOpen: (ReadingNowItem) -> Unit,
-    onOpenLibrary: () -> Unit
+    onOpenLibrary: (() -> Unit)?
 ) {
     val colors = FolioTheme.colors
     if (item == null) {
@@ -575,7 +592,7 @@ private fun ReadingNowAnchor(
                 style = FolioTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant
             )
-            OutlinedButton(onClick = onOpenLibrary) { Text("Open library") }
+            if (onOpenLibrary != null) OutlinedButton(onClick = onOpenLibrary) { Text("Open library") }
             com.folio.reader.tumble.SableBookPresence("", "")
         }
         return
@@ -1140,8 +1157,9 @@ private fun ContinueShelf(
                         .width(112.dp)
                         .folioPressable(interaction)
                         .clickable(
-                            interactionSource = interaction,
-                            indication = null
+                             interactionSource = interaction,
+                             indication = null,
+                             onClickLabel = entry.deskAction().accessibilityLabel(entry.title),
                         ) { onOpen(entry) }
                 ) {
                     if (isManga && backend != null) {
@@ -1208,7 +1226,11 @@ private fun ShelfCaption(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                entry.caption ?: "${(entry.progress * 100).toInt()}%",
+                when (entry.deskAction()) {
+                    DeskAction.START -> "Unread"
+                    DeskAction.CHOOSE_CHAPTER -> "Choose chapter"
+                    DeskAction.CONTINUE -> entry.caption ?: "${(entry.progress * 100).toInt()}%"
+                },
                 style = FolioTheme.typography.labelSmall,
                 color = if (isManga) {
                     FolioTheme.colors.accentDiscovery

@@ -54,7 +54,8 @@ class AnimationSettingsFrontTest {
                 assertTrue(header.top<40f)
                 assertTrue(current.top<pace.top)
                 val selected=nodes().single { it.config.getOrNull(SemanticsProperties.Role)==Role.RadioButton &&
-                    it.config.getOrNull(SemanticsProperties.Selected)==true }
+                    it.config.getOrNull(SemanticsProperties.Selected)==true &&
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == "Metaballs" } }
                 assertTrue(selected.boundsInRoot.bottom<650f,"Animation type must be visible without expanding Fine-tune")
                 assertTrue(selected.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text=="Metaballs" })
                 val next=nodes().single { it.config.getOrNull(SemanticsProperties.Role)==Role.RadioButton &&

@@ -137,9 +137,9 @@ interface FolioFileSystem {
             // Manga split three ways because they answer different questions: downloads are
             // re-downloadable and safe to clear, local series are the reader's own imported files
             // and are not, and covers are a rebuildable cache.
-            StorageCategory("Manga downloads", dirSize(mangaDownloadsDir)),
-            StorageCategory("Manga (local)", dirSize(mangaLocalDir)),
-            StorageCategory("Manga covers", dirSize(mangaCoversDir)),
+            StorageCategory("Comic downloads", dirSize(mangaDownloadsDir)),
+            StorageCategory("Local comics", dirSize(mangaLocalDir)),
+            StorageCategory("Comic covers", dirSize(mangaCoversDir)),
             StorageCategory("Search models", dirSize(getModelsDir())),
             StorageCategory("Fonts", dirSize(getFontsDir())),
             StorageCategory("Thumbnails", thumbnailsDir?.let { dirSize(it) } ?: 0L),

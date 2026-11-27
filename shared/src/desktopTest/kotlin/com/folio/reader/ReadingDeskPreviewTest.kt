@@ -5,7 +5,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalDensity
@@ -18,13 +22,16 @@ import com.folio.reader.ui.home.HomeUiState
 import com.folio.reader.ui.home.ReadingNowItem
 import com.folio.reader.ui.theme.AppPalette
 import com.folio.reader.ui.theme.FolioTheme
+import com.folio.reader.ui.theme.LocalFolioAndroidAppearance
 import com.folio.reader.ui.theme.UiFonts
 import java.io.File
+import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertTrue
 import org.jetbrains.skia.EncodedImageFormat
 
 class ReadingDeskPreviewTest {
-    @OptIn(ExperimentalComposeUiApi::class)
+    @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
     @Test
     fun renderArtworkDeskWithRealCachedImagesAndLargeType() {
         val font = requireNotNull(javaClass.classLoader.getResource("fonts/fraunces_variable.ttf"))
@@ -49,17 +56,20 @@ class ReadingDeskPreviewTest {
             javax.imageio.ImageIO.write(image, "png", file)
             file.absolutePath
         }
-        for (dark in listOf(false, true)) for (width in listOf(320, 393)) {
+        for (dark in listOf(false, true)) for (width in listOf(320, 393, 900)) {
             val scene = ImageComposeScene(width = width, height = 852) {
-                FolioTheme.AppTheme(palette = if (dark) AppPalette.DARK else AppPalette.LIGHT) {
-                    FolioGlassRoot(GlassCapabilities(true, true, true)) {
-                        CompositionLocalProvider(LocalDensity provides Density(1f, if (width == 320) 1.4f else 1f)) {
-                            Box(Modifier.fillMaxSize().background(FolioTheme.colors.background)) {
-                                HomeScreen(state = HomeUiState(loaded = true, hasBooks = true, readingDesk = true,
-                                    readingNow = covers.mapIndexed { index, path ->
-                                        ReadingNowItem(HomeItemKind.BOOK, "art-$index", "Small Worlds",
-                                            "A. Reader", .63f, coverPath = path)
-                                    }), onOpenBook = {}, onOpenBookDetail = {}, onImportClick = {}, topInset = 36.dp)
+                CompositionLocalProvider(LocalFolioAndroidAppearance provides true) {
+                    FolioTheme.AppTheme(palette = if (dark) AppPalette.PAPER_INK_NIGHT else AppPalette.PAPER_INK) {
+                        FolioGlassRoot(GlassCapabilities.None, inFlowGlass = false) {
+                            CompositionLocalProvider(LocalDensity provides Density(1f, if (width == 320) 1.4f else 1f)) {
+                                Box(Modifier.fillMaxSize().background(FolioTheme.colors.background)) {
+                                    HomeScreen(state = HomeUiState(loaded = true, hasBooks = true, readingDesk = true,
+                                        readingNow = covers.mapIndexed { index, path ->
+                                            ReadingNowItem(HomeItemKind.BOOK, "art-$index", "Small Worlds",
+                                                "A. Reader", .63f, coverPath = path)
+                                        }), onOpenBook = {}, onOpenBookDetail = {}, onImportClick = {}, topInset = 36.dp,
+                                        hasLibraryTab = true)
+                                }
                             }
                         }
                     }
@@ -72,8 +82,16 @@ class ReadingDeskPreviewTest {
                 }
                 val image = scene.render(2_100_000_000L)
                 try {
-                    File(directory, "home-artwork-${if (dark) "dark" else "light"}-$width.png").writeBytes(
-                        image.encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                    val file = File(directory, "home-android-${if (dark) "dark" else "light"}-$width.png")
+                    image.encodeToData(EncodedImageFormat.PNG)!!.use { file.writeBytes(it.bytes) }
+                    val action = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = false) }
+                        .single { it.config.getOrNull(SemanticsProperties.TestTag) == "home-reading-action" }.boundsInRoot
+                    val bitmap = javax.imageio.ImageIO.read(file)
+                    val fillY = (action.top + action.height * .72f).toInt()
+                    val inside = bitmap.getRGB(action.left.toInt() + 7, fillY)
+                    val outside = bitmap.getRGB(action.left.toInt() - 5, fillY)
+                    val difference = listOf(0, 8, 16).sumOf { shift -> abs((inside shr shift and 255) - (outside shr shift and 255)) }
+                    assertTrue(difference >= 36, "The button's body must read separately from the desk ($width, dark=$dark; RGB difference=$difference)")
                 } finally { image.close() }
             } finally { scene.close() }
         }

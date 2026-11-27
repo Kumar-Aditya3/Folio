@@ -136,9 +136,14 @@ internal val SearchMode.explanation: String get() = when (this) {
     SearchMode.HYBRID -> "Word matches and related meaning, combined."
 }
 
-internal fun bookSearchScopeDescription(scope: SearchScope, shelf: String, filters: List<String>): String {
+internal fun bookSearchScopeDescription(
+    scope: SearchScope,
+    shelf: String,
+    filters: List<String>,
+    titlesAcrossLibrary: Boolean = false,
+): String {
     val filterLabel = if (filters.isEmpty()) "" else " Filters: ${filters.joinToString()}."
-    return if (scope == SearchScope.TITLES) "Titles & authors in $shelf.$filterLabel"
+    return if (scope == SearchScope.TITLES && !titlesAcrossLibrary) "Titles & authors in $shelf.$filterLabel"
     else "${scope.label} across all books. Shelf: $shelf.$filterLabel Shelf and filters do not limit this search."
 }
 

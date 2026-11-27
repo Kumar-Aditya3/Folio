@@ -462,18 +462,20 @@ class SourceBrowseViewModel(
     companion object {
         private const val CACHE_MAX = 8
         private val resultCache = mutableListOf<Pair<CacheKey, BrowseState>>()
-        private fun getCached(key: CacheKey): BrowseState? {
+        private fun getCached(key: CacheKey): BrowseState? = synchronized(resultCache) {
             val idx = resultCache.indexOfFirst { it.first == key }
-            if (idx < 0) return null
+            if (idx < 0) return@synchronized null
             val entry = resultCache.removeAt(idx)
             resultCache.add(entry)
-            return entry.second
+            entry.second
         }
         private fun putCached(key: CacheKey, value: BrowseState) {
-            val idx = resultCache.indexOfFirst { it.first == key }
-            if (idx >= 0) resultCache.removeAt(idx)
-            resultCache.add(key to value)
-            while (resultCache.size > CACHE_MAX) resultCache.removeAt(0)
+            synchronized(resultCache) {
+                val idx = resultCache.indexOfFirst { it.first == key }
+                if (idx >= 0) resultCache.removeAt(idx)
+                resultCache.add(key to value)
+                while (resultCache.size > CACHE_MAX) resultCache.removeAt(0)
+            }
         }
     }
 

@@ -24,7 +24,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -32,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.folio.reader.settings.ReaderSettings
 import com.folio.reader.ui.components.onVerticalWheel
 import com.folio.reader.ui.theme.FolioTokens
+import com.folio.reader.ui.theme.ThemePack
 import com.folio.reader.ui.theme.flipThemeMode
 import kotlinx.coroutines.launch
 
@@ -42,7 +48,8 @@ fun GeneralSettingsPanel(
     onSettingsChange: (ReaderSettings) -> Unit,
     onImportFont: () -> Unit,
     mangaDownloadsLocation: String? = null,
-    onPickMangaDownloadsLocation: () -> Unit = {}
+    onPickMangaDownloadsLocation: () -> Unit = {},
+    featuredTheme: ThemePack? = null,
 ) {
     // The picker's mode: the app palette's own polarity, or the custom theme's
     // when one is active (the switch is disabled then, but the cards still
@@ -54,7 +61,7 @@ fun GeneralSettingsPanel(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceBeat)
     ) {
-        MaterialStudioSettings(settings, onSettingsChange)
+        if (featuredTheme == null) MaterialStudioSettings(settings, onSettingsChange)
         // Theme packs: one theme, two faces. The switch applies the active
         // pack's other face; tapping a card applies the face being shown.
         Column(
@@ -93,58 +100,60 @@ fun GeneralSettingsPanel(
             // scheme, so it shifted by one depending on the device and a persisted
             // "system" id needed a fallback. The System pack is gone, so the list is
             // the same on every device and there is nothing to drop or preview.
-            val packs = com.folio.reader.ui.theme.ThemePack.ALL
+            val packs = ThemePack.ALL
             val packListState = rememberLazyListState()
             val packScrollScope = rememberCoroutineScope()
             // Resolve through byId: a persisted id may still name a palette that
             // folded into a surviving family, and the pack must still light up.
-            fun packSelected(pack: com.folio.reader.ui.theme.ThemePack): Boolean =
+            fun packSelected(pack: ThemePack): Boolean =
                 settings.customTheme == null && settings.customAppTheme == null &&
                     ((resolvedAppPaletteId == pack.lightAppPaletteId &&
                         settings.themeId == pack.lightReaderThemeId) ||
                         (resolvedAppPaletteId == pack.darkAppPaletteId &&
                             settings.themeId == pack.darkReaderThemeId))
             val selectedPackIndex = packs.indexOfFirst(::packSelected).coerceAtLeast(0)
-            LaunchedEffect(Unit) {
-                packListState.scrollToItem(index = selectedPackIndex)
+            fun applyPack(pack: ThemePack) {
+                onSettingsChange(settings.copy(
+                    appThemeId = pack.appPaletteId(modeDark), themeId = pack.readerThemeId(modeDark),
+                    customTheme = null, customAppTheme = null,
+                ))
             }
-            LazyRow(
-                state = packListState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onVerticalWheel { delta ->
-                        packScrollScope.launch { packListState.scrollBy(delta * 60f) }
-                    },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
-            ) {
-                items(packs, key = { it.id }) { pack ->
-                    ThemePackCard(
-                        pack = pack,
-                        dark = modeDark,
-                        selected = packSelected(pack),
-                        onClick = {
-                            // Picking a pack is how you leave a custom theme behind;
-                            // the card applies the face the picker is showing.
-                            onSettingsChange(
-                                settings.copy(
-                                    appThemeId = pack.appPaletteId(modeDark),
-                                    themeId = pack.readerThemeId(modeDark),
-                                    customTheme = null,
-                                    customAppTheme = null,
-                                )
-                            )
-                        },
-                        previewColors = null,
-                    )
+            var showExpressive by rememberSaveable {
+                mutableStateOf(featuredTheme != null && packs.any(::packSelected))
+            }
+            if (featuredTheme != null) {
+                Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ThemePackCard(featuredTheme, modeDark, packSelected(featuredTheme), { applyPack(featuredTheme) })
+                    Column(Modifier.weight(1f)) {
+                        Text("Paper & ink", style = MaterialTheme.typography.titleSmall)
+                        Text("Quiet ivory and leaf by day; deep green-black and jade at night.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                TextButton(onClick = { showExpressive = !showExpressive }) {
+                    Text(if (showExpressive) "Hide expressive themes" else "Explore expressive themes")
                 }
             }
-
-            // The background-animation picker used to live here. It now lives in the
-            // Transparency ("Appearance") panel's Animations section, beside the motion
-            // preset and the levers — one home for every animation control in the app. The
-            // storage, the reserved key and the resolution are unchanged.
+            if (featuredTheme == null || showExpressive) {
+                LaunchedEffect(Unit) { packListState.scrollToItem(index = selectedPackIndex) }
+                LazyRow(
+                    state = packListState,
+                    modifier = Modifier
+                        .fillMaxWidth().selectableGroup()
+                        .onVerticalWheel { delta ->
+                            packScrollScope.launch { packListState.scrollBy(delta * 60f) }
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
+                ) {
+                    items(packs, key = { it.id }) { pack ->
+                        ThemePackCard(pack, modeDark, packSelected(pack), { applyPack(pack) })
+                    }
+                }
+            }
         }
+
+        if (featuredTheme != null) MaterialStudioSettings(settings, onSettingsChange)
 
         Column(
             modifier = Modifier.fillMaxWidth(),

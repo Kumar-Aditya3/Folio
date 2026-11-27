@@ -130,6 +130,24 @@ class DocumentImportTest {
     }
 
     @Test
+    fun `restore requires the original bytes and reuses the document identity`() = runBlocking {
+        val source = File(root, "original.txt").apply { writeText("A page worth keeping.") }
+        val document = importer.importDocument(source, detector.detect(source))
+        val original = File(assertNotNull(document.localPath))
+        val index = File(platform.fileSystem.getDocumentGeneratedIndexPath(document.id))
+        assertTrue(original.delete())
+        assertTrue(index.delete())
+        val different = File(root, "other.txt").apply { writeText("A different page.") }
+        assertFalse(importer.restoreDocument(document.id, different))
+        assertFalse(original.exists())
+        assertTrue(importer.restoreDocument(document.id, source))
+        assertEquals(document.id, repository.getDocument(document.id)?.id)
+        assertEquals(source.readText(), original.readText())
+        assertTrue(index.readText().contains("A page worth keeping."))
+        assertTrue(importer.restoreDocument(document.id, source))
+    }
+
+    @Test
     fun `text import persists a readable paper thumbnail`() = runBlocking {
         val source = File(root, "plain.txt").apply { writeText("plain document") }
         val document = importer.importDocument(source, detector.detect(source), source.name)

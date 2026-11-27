@@ -100,12 +100,13 @@ fun DocumentGrid(
             }
         }
     }
+    val placement = rememberCategoryReflow()
     LazyVerticalGrid(
         state = gridScroll,
         columns = GridCells.Adaptive(minSize = FolioTokens.coverGridMin),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = FolioTokens.gutter,
+            start = libraryBodyStartGutter(FolioTokens.gutter),
             end = FolioTokens.gutter,
             top = FolioTokens.space3 + LocalFolioTopInset.current,
             bottom = FolioTokens.spaceMovement + LocalFolioBarInset.current
@@ -124,7 +125,8 @@ fun DocumentGrid(
                 onLongClick = { onToggleSelection(item.document.id) },
                 onDelete = { onDelete(item.document) },
                 onCategories = { onCategories(item.document) },
-                onShare = onShare?.let { share -> { share(item.document) } }
+                onShare = onShare?.let { share -> { share(item.document) } },
+                modifier = if (placement == null) Modifier else Modifier.animateItem(null, placement, null),
             )
         }
     }
@@ -144,6 +146,7 @@ private fun DocumentListItem(
 ) {
     val document = item.document
     val interaction = rememberFolioInteraction()
+    val startGutter = libraryBodyStartGutter(FolioTokens.gutter)
     var menuOpen by remember { mutableStateOf(false) }
     var infoOpen by remember(document.id) { mutableStateOf(false) }
     DocumentInfoSheet(item, infoOpen, { infoOpen = false }, onOpen, onCategories, onShare)
@@ -159,7 +162,7 @@ private fun DocumentListItem(
                 // shape argument, so a selected row painted a hard square-cornered slab
                 // edge-to-edge over the field. The row's horizontal gutter moved outside
                 // the fill rather than being added to it, so the type does not move.
-                .padding(horizontal = FolioTokens.gutter)
+                .padding(start = startGutter, end = FolioTokens.gutter)
                 .then(
                     if (selected) {
                         Modifier.background(
@@ -227,7 +230,7 @@ private fun DocumentListItem(
                 onInfo = { infoOpen = true }
             )
         }
-        com.folio.reader.ui.components.FolioRule(Modifier.padding(horizontal = FolioTokens.gutter))
+        com.folio.reader.ui.components.FolioRule(Modifier.padding(start = startGutter, end = FolioTokens.gutter))
     }
 }
 
@@ -456,7 +459,9 @@ internal fun DocumentInfoSheet(
                 enabled = !item.isLocalFileMissing,
                 onClick = { onDismiss(); onShare() },
             ) { Text("Share file") }
-            TextButton(onClick = { onDismiss(); onOpen() }, enabled = !item.isLocalFileMissing) {
+            if (item.isLocalFileMissing && com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current) {
+                androidx.compose.material3.Button(onClick = { onDismiss(); onOpen() }) { Text("File recovery") }
+            } else TextButton(onClick = { onDismiss(); onOpen() }, enabled = !item.isLocalFileMissing) {
                 Text("Open document")
             }
         }
@@ -502,7 +507,8 @@ private fun DocumentGridItem(
     onLongClick: () -> Unit,
     onDelete: () -> Unit,
     onCategories: () -> Unit,
-    onShare: (() -> Unit)? = null
+    onShare: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val document = item.document
     val interaction = rememberFolioInteraction()
@@ -510,7 +516,7 @@ private fun DocumentGridItem(
     var infoOpen by remember(document.id) { mutableStateOf(false) }
     DocumentInfoSheet(item, infoOpen, { infoOpen = false }, onOpen, onCategories, onShare)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .semantics { if (isSelectionMode) this.selected = selected }
             // No opaque card fill: like BookCard, the title sits straight on the

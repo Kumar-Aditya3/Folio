@@ -16,6 +16,7 @@ import com.folio.reader.statistics.StatsScope
 import com.folio.reader.ui.components.currentStreak
 import com.folio.reader.ui.theme.FolioTokens
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -178,7 +179,9 @@ data class StatisticsUiState(
      * [com.folio.reader.ui.components.readingTrendSentence] for why the bar for
      * saying anything at all is deliberately high.
      */
-    val trendSentence: String? = null
+    val trendSentence: String? = null,
+    val loaded: Boolean = false,
+    val allSessionsExcluded: Boolean = false,
 )
 
 class StatisticsViewModel(
@@ -272,7 +275,6 @@ class StatisticsViewModel(
         ) { sessions, books, exclusions, manga ->
             val scope = StatsScope(exclusions)
             val excluded = excludedBookIds(books, scope)
-            val directBooks = exclusions.filter { it.first == Scope.BOOK }.mapTo(HashSet()) { it.second }
             val resolvedManga = readingManga(sessions, manga)
             val passingManga = resolvedManga.filter { entry ->
                 val categories = if (scope.hasRules(Scope.MANGA_CATEGORY))
@@ -282,14 +284,16 @@ class StatisticsViewModel(
             val passingIds = passingManga.mapTo(HashSet()) { it.id }
             val excludedManga = resolvedManga.filter { it.id !in passingIds }.mapTo(HashSet()) { it.id }
             exclusions.filter { it.first == Scope.MANGA }.forEach { excludedManga.add(it.second) }
-            val local = localSessions(sessions, books).filter { session ->
+            val local = localSessions(sessions, books)
+            val passingSessions = local.filter { session ->
                 if (session.isMangaSession()) session.bookId !in excludedManga
-                else session.bookId !in excluded && session.bookId !in directBooks
+                else session.bookId !in excluded
             }
-            val passingBooks = books.filterNot { it.id in excluded || it.id in directBooks }
-            buildState(local,
+            val passingBooks = books.filterNot { it.id in excluded }
+            buildState(passingSessions,
                 passingBooks.filter { it.status == BookStatus.READING || it.status == BookStatus.PAUSED },
-                passingBooks.filter { it.status == BookStatus.FINISHED }, passingBooks, passingManga)
+                passingBooks.filter { it.status == BookStatus.FINISHED }, passingBooks, passingManga,
+                allSessionsExcluded = local.isNotEmpty() && passingSessions.isEmpty())
         }
     }
 
@@ -372,13 +376,12 @@ class StatisticsViewModel(
      *
      * [ready] is itself `state.map { true }`, so subscribing to both would collect
      * the cold `state` twice and run its entire query set twice per process — a
-     * duplicated load introduced the moment two flows share one source. Mapping the
-     * already-shared value keeps one subscription and one set of queries, and
-     * `sharedState.value.hasData` is the same fact [ready] was expressing.
+     * duplicated load introduced the moment two flows share one source. The
+     * resolved state can be empty, so readiness must not depend on `hasData`.
      */
     val sharedReady: StateFlow<Boolean> =
         sharedState
-            .map { it.hasData }
+            .map { it.loaded }
             .stateIn(sharedScope, SharingStarted.Eagerly, false)
 
     val sharedExclusions: StateFlow<Set<Pair<Scope, String>>> =
@@ -445,14 +448,16 @@ class StatisticsViewModel(
     private fun buildRecentFeed(): Flow<List<RecentQuote>>? {
         if (quoteRepository == null && highlightRepository == null) return null
 
-        // We combine up to three sources: all quotes, all books (to resolve titles
-        // and recency), and per-book highlights gathered on demand.
+        // Use the same title and group rules as the session pipeline, before
+        // spending the highlight budget or capping the feed.
         val quotesFlow: Flow<List<com.folio.reader.model.Quote>> =
             quoteRepository?.getAllQuotes() ?: flowOf(emptyList())
         val booksFlow: Flow<List<Book>> = bookRepository.getAllBooks()
 
-        return combine(quotesFlow, booksFlow) { quotes, books ->
-            val bookMap = books.associateBy { it.id }
+        return combine(quotesFlow, booksFlow, exclusions) { quotes, books, rules ->
+            val excluded = excludedBookIds(books, StatsScope(rules))
+            val eligibleBooks = books.filterNot { it.id in excluded }
+            val bookMap = eligibleBooks.associateBy { it.id }
             val entries = ArrayList<RecentQuote>(quotes.size + 8)
             val highlights = highlightRepository
 
@@ -485,7 +490,7 @@ class StatisticsViewModel(
             if (highlightRepository != null) {
                 // Sort books by lastOpenedAt descending so we pull highlights from
                 // the most-recently-read books first. Books never opened sort last.
-                val booksByRecency = books.sortedByDescending {
+                val booksByRecency = eligibleBooks.sortedByDescending {
                     it.lastOpenedAt?.toEpochMilliseconds() ?: 0L
                 }
                 var highlightBudget = FLOATING_FEED_CAP  // generous upper bound
@@ -493,6 +498,8 @@ class StatisticsViewModel(
                     if (highlightBudget <= 0) break
                     val highlights = try {
                         highlightRepository.getHighlightsForBook(book.id).first()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (_: Exception) {
                         emptyList()
                     }
@@ -545,6 +552,7 @@ class StatisticsViewModel(
         finished: List<Book>,
         books: List<Book> = emptyList(),
         manga: List<com.folio.reader.manga.MangaEntry> = emptyList(),
+        allSessionsExcluded: Boolean = false,
     ): StatisticsUiState {
         val today = today()
         val weekStart = today.minus(DatePeriod(days = 6))
@@ -628,6 +636,8 @@ class StatisticsViewModel(
         val timeEntries = readingTimeEntries(thisYear, books, manga)
         return StatisticsUiState(
             hasData = sessions.isNotEmpty(),
+            loaded = true,
+            allSessionsExcluded = allSessionsExcluded,
             timeThisWeekMs = thisWeek.sumOf { it.durationMs },
             timeThisYearMs = thisYear.sumOf { it.durationMs },
             listeningThisWeekMs = thisWeek.sumOf { it.activity?.listeningMs ?: 0L },

@@ -40,7 +40,7 @@ fun DiscoverSettingsPanel(
     Column(contentTrace, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("What appears on Home", style = FolioTheme.typography.titleMedium)
         listOf(
-            Triple(DiscoverMode.DEFAULT, "Based on your reading", "Manga with creators or genres in common with your recent reads."),
+            Triple(DiscoverMode.DEFAULT, "Based on your reading", "Comics with creators or genres in common with your recent reads."),
             Triple(DiscoverMode.SELECTED_EXTENSIONS, "Selected extensions", "Match your reading within these extensions, with labeled source picks when there is no match."),
             Triple(DiscoverMode.HIDDEN, "Hide Discover", "Remove the Discover shelf from Home."),
         ).forEach { (mode, title, detail) ->

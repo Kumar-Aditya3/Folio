@@ -6,6 +6,7 @@ import com.folio.reader.model.Book
 import com.folio.reader.model.Bookmark
 import com.folio.reader.model.Highlight
 import com.folio.reader.model.Note
+import com.folio.reader.ui.library.libraryTitleMatches
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.flow
@@ -42,6 +43,18 @@ class BookSearchStateTest {
         val passages = bookSearchScopeDescription(SearchScope.CONTENT, "Fiction", listOf("unread"))
         assertTrue(passages.contains("across all books"))
         assertTrue(passages.contains("filters do not limit"))
+    }
+
+    @Test fun allBooksTitleFallbackIgnoresShelfOnlyForAnActiveQuery() {
+        val outside = book.copy(id = "outside", title = "Outside the shelf", authors = listOf("Ada Lim"))
+        val shelf = listOf(book)
+        val library = shelf + outside
+        assertEquals(emptyList(), libraryTitleMatches(shelf, library, "ada lim", acrossLibrary = false))
+        assertEquals(listOf(outside), libraryTitleMatches(shelf, library, " Ada Lim ", acrossLibrary = true))
+        assertEquals(shelf, libraryTitleMatches(shelf, library, "", acrossLibrary = true))
+        assertNull(libraryTitleMatches(null, library, "ada lim", acrossLibrary = false))
+        assertTrue(bookSearchScopeDescription(SearchScope.TITLES, "Fiction", listOf("unread"),
+            titlesAcrossLibrary = true).contains("across all books"))
     }
 
     @Test fun noCloseMeaningMatchIsVisibleAndDifferentFromWorkingAndFailure() {

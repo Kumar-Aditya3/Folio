@@ -1,5 +1,18 @@
 package com.folio.reader
 
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import com.folio.reader.database.SettingsRepository
@@ -40,6 +53,7 @@ import com.folio.reader.settings.ReaderSettings
 import com.folio.reader.ui.manga.ChapterFilter
 import com.folio.reader.ui.manga.MangaDetailViewModel
 import com.folio.reader.ui.manga.MangaLibraryViewModel
+import com.folio.reader.ui.manga.MangaReaderMode
 import com.folio.reader.ui.manga.MangaReaderViewModel
 import com.folio.reader.ui.manga.MangaSearchRanker
 import com.folio.reader.ui.manga.openNote
@@ -47,17 +61,24 @@ import com.folio.reader.ui.manga.pageKey
 import com.folio.reader.ui.manga.resolvePreviewImage
 import com.folio.reader.ui.manga.MangaCachedPage
 import com.folio.reader.ui.manga.ReaderPage
+import com.folio.reader.ui.manga.TrackMangaPager
 import com.folio.reader.ui.manga.pageAspectGet
 import com.folio.reader.ui.manga.pageAspectPut
 import com.folio.reader.ui.manga.resolvePageImage
+import com.folio.reader.ui.manga.seekLocal
+import com.folio.reader.ui.manga.turnMangaPager
+import com.folio.reader.ui.theme.FolioHaptic
+import com.folio.reader.ui.theme.FolioHaptics
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.Clock
 import java.io.File
 import kotlin.test.AfterTest
@@ -81,8 +102,8 @@ class MangaReaderProgressTest {
 
     class FakeChapterRepo : MangaChapterRepository {
         val chapters = LinkedHashMap<String, MangaChapter>()
-        val progressWrites = mutableListOf<Triple<String, Int, Int>>()
-        val readMarks = mutableListOf<Pair<String, Boolean>>()
+        val progressWrites = java.util.concurrent.CopyOnWriteArrayList<Triple<String, Int, Int>>()
+        val readMarks = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
 
         override suspend fun replaceChapters(mangaId: String, chapters: List<MangaChapter>) {
             chapters.forEach { this.chapters[it.id] = it }
@@ -400,6 +421,135 @@ class MangaReaderProgressTest {
             if (System.currentTimeMillis() > deadline) fail("Timed out: $message")
             delay(20)
         }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+    @Test fun pagedDragPastLastPageMidpointDoesNotPersistUntilItSettles() = runBlocking {
+        for (mode in listOf(MangaReaderMode.PAGED_LTR, MangaReaderMode.PAGED_VERTICAL)) {
+            chapterRepo.chapters.clear()
+            val chapter = seedChapters(linkedMapOf("/${mode.name}" to 2)).single()
+            val vm = newReaderVm(FakeBackend(pageListsFor(listOf(chapter))))
+            var scene: ImageComposeScene? = null
+            lateinit var pager: PagerState
+            lateinit var dragScope: CoroutineScope
+            val restore = CompletableDeferred<Unit>()
+            val midpoint = CompletableDeferred<Int>()
+            val returned = CompletableDeferred<Unit>()
+            val ticks = java.util.concurrent.CopyOnWriteArrayList<FolioHaptic>()
+            val haptics = object : FolioHaptics {
+                override fun play(feel: FolioHaptic) { ticks += feel }
+            }
+            var frame = 0L
+            fun render() = javax.swing.SwingUtilities.invokeAndWait {
+                repeat(8) {
+                    Snapshot.sendApplyNotifications()
+                    scene!!.render(frame++ * 16_000_000L).close()
+                }
+            }
+            try {
+                vm.open(manga, chapter)
+                awaitCondition(message = "chapter opens") { !vm.loading.value && vm.pages.value.isNotEmpty() }
+                vm.mode.value = mode
+                withTimeout(2_000) { vm.seekRequests.first() }
+                javax.swing.SwingUtilities.invokeAndWait {
+                    scene = ImageComposeScene(200, 200) {
+                        pager = rememberPagerState { 2 }
+                        dragScope = rememberCoroutineScope()
+                        TrackMangaPager(pager, vm, haptics)
+                        if (mode == MangaReaderMode.PAGED_VERTICAL) VerticalPager(pager) { Box(Modifier.fillMaxSize()) }
+                        else HorizontalPager(pager, reverseLayout = mode == MangaReaderMode.PAGED_RTL) { Box(Modifier.fillMaxSize()) }
+                    }
+                }
+                render()
+                javax.swing.SwingUtilities.invokeAndWait {
+                    dragScope.launch {
+                        pager.scroll(MutatePriority.UserInput) {
+                            val distance = scrollBy(140f)
+                            midpoint.complete(pager.currentPage)
+                            restore.await()
+                            scrollBy(-distance)
+                        }
+                        returned.complete(Unit)
+                    }
+                }
+                render()
+                assertEquals(1, withTimeout(2_000) { midpoint.await() }, "The drag must cross the last-page midpoint ($mode)")
+                render()
+                assertEquals(0, vm.localPage.value)
+                assertTrue(chapterRepo.readMarks.none { it.first == chapter.id })
+                assertTrue(ticks.isEmpty())
+                restore.complete(Unit)
+                render()
+                withTimeout(2_000) { returned.await() }
+                render()
+                assertEquals(0, vm.localPage.value, "Canceling must stay on the opening page ($mode)")
+                assertTrue(chapterRepo.progressWrites.none { it.first == chapter.id && it.second == 1 })
+                assertTrue(chapterRepo.readMarks.none { it.first == chapter.id })
+                assertTrue(ticks.isEmpty())
+
+                vm.seekLocal(1)
+                render()
+                awaitCondition(message = "settled page is saved") {
+                    render()
+                    chapterRepo.readMarks.contains(chapter.id to true)
+                }
+                assertEquals(1, vm.localPage.value)
+                assertTrue(chapterRepo.progressWrites.contains(Triple(chapter.id, 1, 2)))
+                assertEquals(listOf(FolioHaptic.PageTurn), ticks.toList())
+            } finally {
+                restore.complete(Unit)
+                javax.swing.SwingUtilities.invokeAndWait { scene?.close() }
+                vm.close()
+            }
+        }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+    @Test fun reducedMotionTapTurnSnapsWhileFullMotionAnimates() = javax.swing.SwingUtilities.invokeAndWait {
+        lateinit var pager: PagerState
+        lateinit var scope: CoroutineScope
+        val scene = ImageComposeScene(200, 200) {
+            pager = rememberPagerState { 3 }
+            scope = rememberCoroutineScope()
+            HorizontalPager(pager) { Box(Modifier.fillMaxSize()) }
+        }
+        var frame = 0L
+        fun render(count: Int) = repeat(count) {
+            Snapshot.sendApplyNotifications()
+            scene.render(frame++ * 16_000_000L).close()
+        }
+        try {
+            render(8)
+            scope.launch { turnMangaPager(pager, 1, true, true, tween(600)) }
+            render(6)
+            assertEquals(1, pager.settledPage)
+            assertEquals(0f, pager.currentPageOffsetFraction)
+            scope.launch { turnMangaPager(pager, 2, true, false, tween(600)) }
+            render(6)
+            assertTrue(pager.isScrollInProgress)
+            assertEquals(1, pager.settledPage)
+            render(60)
+            assertEquals(2, pager.settledPage)
+        } finally { scene.close() }
+    }
+
+    @Test fun pagedSeekLeavesProgressUnchangedUntilItsSurfaceReportsBack() = runBlocking {
+        val chapter = seedChapters(linkedMapOf("/only" to 3)).single()
+        val vm = newReaderVm(FakeBackend(pageListsFor(listOf(chapter))))
+        var closed = false
+        try {
+            vm.open(manga, chapter)
+            awaitCondition(message = "chapter opens") { !vm.loading.value && vm.pages.value.isNotEmpty() }
+            vm.mode.value = MangaReaderMode.PAGED_RTL
+            withTimeout(2_000) { vm.seekRequests.first() }
+            vm.seekLocal(2)
+            assertEquals(2, withTimeout(2_000) { vm.seekRequests.first() })
+            assertEquals(0, vm.localPage.value)
+            vm.close()
+            closed = true
+            assertTrue(chapterRepo.progressWrites.none { it.second == 2 })
+            assertTrue(chapterRepo.readMarks.isEmpty())
+        } finally { if (!closed) vm.close() }
     }
 
     // ---------- Offline downloads ----------

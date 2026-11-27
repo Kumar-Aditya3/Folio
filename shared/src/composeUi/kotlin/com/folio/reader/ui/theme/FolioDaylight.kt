@@ -297,6 +297,9 @@ val LocalFolioDaylight = compositionLocalOf { FolioDaylight.Neutral }
  */
 @Composable
 fun rememberDaylight(): FolioDaylight {
+    if (LocalFolioAndroidAppearance.current && (!LocalFolioWindowVisible.current || !rememberFolioFieldVisible())) {
+        return FolioDaylight.Neutral
+    }
     var instant by remember { mutableStateOf(Clock.System.now()) }
     LaunchedEffect(Unit) {
         while (true) {

@@ -47,6 +47,7 @@ import com.folio.reader.ui.components.LocalTabMorphActive
 import com.folio.reader.ui.components.sharedElementOrNoop
 import com.folio.reader.ui.components.sharedTextOrNoop
 import com.folio.reader.ui.theme.FolioTheme
+import com.folio.reader.ui.theme.FolioTokens
 
 /**
  * List and compact-list presentations of the books shelf (§6 split of LibraryScreen.kt).
@@ -125,6 +126,7 @@ fun BookListItem(
 ) {
     val interaction = com.folio.reader.ui.components.rememberFolioInteraction()
     val colors = FolioTheme.colors
+    val startGutter = libraryBodyStartGutter(FolioTokens.gutter)
     var menuOpen by remember { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -138,7 +140,7 @@ fun BookListItem(
                 // horizontal gutter moved *outside* the fill rather than being added to it,
                 // so the type does not move: the tint now ends where the plate ends instead
                 // of overhanging it, and it carries the same corner as every other inset.
-                .padding(horizontal = com.folio.reader.ui.theme.FolioTokens.gutter)
+                .padding(start = startGutter, end = FolioTokens.gutter)
                 .background(
                     if (isSelected) colors.primary.copy(alpha = 0.14f)
                     else androidx.compose.ui.graphics.Color.Transparent,
@@ -233,7 +235,7 @@ fun BookListItem(
             )
         }
         com.folio.reader.ui.components.FolioRule(
-            modifier = Modifier.padding(horizontal = com.folio.reader.ui.theme.FolioTokens.gutter)
+            modifier = Modifier.padding(start = startGutter, end = FolioTokens.gutter)
         )
     }
 }
@@ -303,6 +305,7 @@ fun BookCompactItem(
 ) {
     val interaction = com.folio.reader.ui.components.rememberFolioInteraction()
     val colors = FolioTheme.colors
+    val startGutter = libraryBodyStartGutter(FolioTokens.gutter)
     var menuOpen by remember { mutableStateOf(false) }
     Column(modifier = modifier) {
         Row(
@@ -311,7 +314,7 @@ fun BookCompactItem(
                 .heightIn(min = 56.dp)
                 .folioPressable(interaction, scaleTo = 0.99f)
                 // Shaped and inset to the plate's column — see BookListItem.
-                .padding(horizontal = com.folio.reader.ui.theme.FolioTokens.gutter)
+                .padding(start = startGutter, end = FolioTokens.gutter)
                 .background(
                     if (isSelected) colors.primary.copy(alpha = 0.14f)
                     else androidx.compose.ui.graphics.Color.Transparent,
@@ -380,7 +383,7 @@ fun BookCompactItem(
             )
         }
         com.folio.reader.ui.components.FolioRule(
-            modifier = Modifier.padding(horizontal = com.folio.reader.ui.theme.FolioTokens.gutter)
+            modifier = Modifier.padding(start = startGutter, end = FolioTokens.gutter)
         )
     }
 }

@@ -42,7 +42,8 @@ internal fun MangaReaderViewModel.startSession(manga: MangaEntry, chapter: Manga
     }
 
 internal fun MangaReaderViewModel.currentSnapshot(): ProgressSnapshot? {
-        val slot = activeSlot() ?: return null
+        if (loading.value || error.value != null) return null
+        val slot = slotForIndex(currentIndex.value) ?: return null
         val total = slot.pages.size
         if (total <= 0) return null
         val local = (currentIndex.value - slot.startIndex).coerceIn(0, total - 1)

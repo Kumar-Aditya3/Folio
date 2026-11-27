@@ -1,6 +1,7 @@
 package com.folio.reader.ui.document
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.IntSize
 import com.folio.reader.model.DocumentFormat
 import com.folio.reader.model.DocumentLocator
@@ -22,6 +23,7 @@ data class DocumentNavigationPreview(
     val label: String,
     val excerpt: String? = null,
     val loading: Boolean = false,
+    val thumbnail: ImageBitmap? = null,
 )
 
 data class FixedPageNavigationRequest(

@@ -25,25 +25,29 @@ fun MangaReaderViewModel.openNote(note: com.folio.reader.manga.MangaNote) {
     }
 }
 
-fun MangaReaderViewModel.saveNote(content: String, pageIndex: Int, existing: com.folio.reader.manga.MangaNote?, chapterId: String? = null) {
-        val c = chapter.value ?: return
-        val m = manga.value ?: return
-        scope.launch {
-            val now = kotlinx.datetime.Clock.System.now()
-            noteRepo.upsert(
-                com.folio.reader.manga.MangaNote(
-                    id = existing?.id ?: java.util.UUID.randomUUID().toString(),
-                    mangaId = m.id,
-                    chapterId = chapterId ?: existing?.chapterId ?: c.id,
-                    pageIndex = pageIndex,
-                    content = content,
-                    createdAt = existing?.createdAt ?: now,
-                    updatedAt = now,
-                )
-            )
-            notesRevision.value++
-        }
-    }
+suspend fun MangaReaderViewModel.saveNote(
+    content: String,
+    pageIndex: Int,
+    existing: com.folio.reader.manga.MangaNote?,
+    chapterId: String? = null,
+): Boolean {
+    val targetChapter = chapterId ?: existing?.chapterId ?: chapter.value?.id ?: return false
+    val m = manga.value ?: return false
+    val now = kotlinx.datetime.Clock.System.now()
+    noteRepo.upsert(
+        com.folio.reader.manga.MangaNote(
+            id = existing?.id ?: java.util.UUID.randomUUID().toString(),
+            mangaId = m.id,
+            chapterId = targetChapter,
+            pageIndex = pageIndex,
+            content = content,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+        )
+    )
+    notesRevision.value++
+    return true
+}
 
 fun MangaReaderViewModel.deleteNote(noteId: String) {
         scope.launch {

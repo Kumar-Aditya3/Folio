@@ -61,6 +61,9 @@ fun QuotesRoute(
         onQuoteClick = { item -> onOpenReader(item.readerTarget) },
         onOpenRelated = { onOpenReader(com.folio.reader.model.ReaderPassageTarget(it.bookId, it.spineIndex)) },
         onMangaNoteClick = { item -> onOpenMangaDetail(item.mangaId) },
+        onOpenMangaPage = { item ->
+            navModel.navController?.navigate(FolioDestination.mangaReader(item.mangaId, item.note.chapterId, item.note.pageIndex))
+        },
         viewModel = remember {
             QuoteBrowserViewModel(
                 getAllQuotes = { graph.quoteRepository.getAllQuotes() },
@@ -95,6 +98,13 @@ fun RevisitRoute(
         onItemClick = { item ->
             val manga = item.manga
             if (manga != null) onOpenMangaDetail(manga.id) else item.readerTarget?.let(onOpenReader)
+        },
+        onOpenMangaChapter = { item ->
+            val manga = item.manga
+            val chapterId = item.mangaChapterId
+            if (manga != null && chapterId != null) {
+                navModel.navController?.navigate(FolioDestination.mangaReader(manga.id, chapterId, item.mangaPageIndex))
+            }
         },
         viewModel = remember {
             RevisitItemsViewModel(

@@ -42,8 +42,9 @@ class LibraryAssignmentDialogTest {
                 fixture.render()
                 fixture.tap("Research")
                 assertTrue(fixture.committed.isEmpty(), "$kind wrote a checkbox change before confirmation")
-                fixture.tap("Confirm")
-                assertEquals(listOf(setOf(fixture.mainId, "research")), fixture.committed, kind)
+                fixture.tap(if (kind == "books") "Add" else "Confirm")
+                val expected = if (kind == "books") setOf("research") else setOf(fixture.mainId, "research")
+                assertEquals(listOf(expected), fixture.committed, kind)
                 assertFalse(fixture.open.value, "$kind did not dismiss after saving")
             }
         }
@@ -51,7 +52,7 @@ class LibraryAssignmentDialogTest {
 
     @Test
     fun cancellingEveryPickerDiscardsItsMembershipDraft() = onUiThread {
-        for (kind in listOf("manga", "books", "documents", "import")) {
+        for (kind in listOf("manga", "books", "documents", "import", "import-add")) {
             Fixture(kind).use { fixture ->
                 fixture.render()
                 fixture.tap("Research")
@@ -59,6 +60,31 @@ class LibraryAssignmentDialogTest {
                 assertTrue(fixture.committed.isEmpty(), "$kind saved a cancelled draft")
                 assertFalse(fixture.open.value)
             }
+        }
+    }
+
+    @Test
+    fun bulkBooksAddRequiresAnExplicitDestination() = onUiThread {
+        Fixture("books").use { fixture ->
+            fixture.render()
+            assertTrue(fixture.action("Add").config.contains(SemanticsProperties.Disabled))
+            fixture.tap("Research")
+            assertFalse(fixture.action("Add").config.contains(SemanticsProperties.Disabled))
+            fixture.tap("Research")
+            assertTrue(fixture.action("Add").config.contains(SemanticsProperties.Disabled))
+            assertTrue(fixture.committed.isEmpty())
+        }
+    }
+
+    @Test
+    fun additiveImportOrganizationStartsWithoutSelectionsAndSubmitsOnlyChosenCollections() = onUiThread {
+        Fixture("import-add").use { fixture ->
+            fixture.render()
+            assertTrue(fixture.action("Add").config.contains(SemanticsProperties.Disabled))
+            fixture.tap("Research")
+            fixture.tap("Add")
+            assertEquals(listOf(setOf("research")), fixture.committed)
+            assertFalse(fixture.open.value)
         }
     }
 
@@ -175,12 +201,13 @@ class LibraryAssignmentDialogTest {
                                         { create(it) }, { save(it) }, { open.value = false },
                                     )
                                     "books" -> BookCollectionPickerDialog(
-                                        choices.value.map { (id, name) -> Collection(id, name) }, requireNotNull(initial.value),
+                                        choices.value.map { (id, name) -> Collection(id, name) }, 2,
                                         { create(it) }, { save(it) }, { open.value = false },
                                     )
-                                    "import" -> BookImportCollectionsDialog(
+                                    "import", "import-add" -> BookImportCollectionsDialog(
                                         2, choices.value.map { (id, name) -> Collection(id, name) },
                                         { create(it) }, { save(it) }, { open.value = false },
+                                        addOnly = kind == "import-add",
                                     )
                                 }
                             }

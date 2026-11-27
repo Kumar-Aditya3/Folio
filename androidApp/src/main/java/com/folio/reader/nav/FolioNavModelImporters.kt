@@ -77,7 +77,7 @@ internal fun FolioNavModelImpl.handleMangaBackupImport(uri: Uri) {
             }
             val result = mangaBackupManager.importFromMihonBackup(tmp)
             activity.appScope.launch(Dispatchers.Main) {
-                activity.importStatus = "Imported ${result.manga} manga, ${result.chapters} chapters"
+                activity.importStatus = "Imported ${result.manga} comic series, ${result.chapters} chapters"
             }
         } catch (e: Exception) {
             activity.appScope.launch(Dispatchers.Main) { activity.importStatus = "Backup import failed: ${e.message}" }
@@ -97,7 +97,7 @@ internal fun FolioNavModelImpl.handleMangaBackupExport(uri: Uri) {
                 tmp.inputStream().use { input -> input.copyTo(output) }
             }
             activity.appScope.launch(Dispatchers.Main) {
-                activity.importStatus = "Exported $count manga to backup"
+                activity.importStatus = "Exported $count comic series to backup"
             }
         } catch (e: Exception) {
             activity.appScope.launch(Dispatchers.Main) { activity.importStatus = "Backup export failed: ${e.message}" }

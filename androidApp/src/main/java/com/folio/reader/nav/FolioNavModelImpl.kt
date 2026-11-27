@@ -68,7 +68,7 @@ class FolioNavModelImpl(internal var activity: MainActivity) : FolioNavModel {
      */
     val settingsStore = AppSettingsStore()
 
-    private var globalSettingsState by mutableStateOf(ReaderSettings())
+    private var globalSettingsState by mutableStateOf(com.folio.reader.settings.androidAppearanceDefaults)
 
     /**
      * The live global-settings row. Every setting-dependent behaviour in the app reads
@@ -125,7 +125,8 @@ class FolioNavModelImpl(internal var activity: MainActivity) : FolioNavModel {
         if (globalSettingsWarmed) return
         globalSettingsWarmed = true
         activity.appScope.launch(Dispatchers.IO) {
-            val loaded = runCatching { graph.settingsRepository.getGlobalSettings() }.getOrDefault(ReaderSettings())
+            val loaded = runCatching { graph.settingsRepository.getGlobalSettings() }
+                .getOrDefault(com.folio.reader.settings.androidAppearanceDefaults)
             withContext(Dispatchers.Main) {
                 globalSettings = loaded
                 globalSettingsReady = true
@@ -334,7 +335,6 @@ class FolioNavModelImpl(internal var activity: MainActivity) : FolioNavModel {
         libraryBooks
         statisticsVM
     }
-    val sourceBrowseVmCache = mutableMapOf<Long, com.folio.reader.ui.manga.SourceBrowseViewModel>()
     val searchUiState = SearchUiState()
     /**
      * The library rail's books search: query, scope, mode and results hoisted here so
@@ -531,8 +531,13 @@ class FolioNavModelImpl(internal var activity: MainActivity) : FolioNavModel {
         MangaDetailRoute(this, mangaId, onBack, onRead)
 
     @Composable
-    override fun mangaReaderContent(mangaId: String, chapterId: String, onBack: () -> Unit, onNextChapter: (String) -> Unit) =
-        MangaReaderRoute(this, mangaId, chapterId, onBack, onNextChapter)
+    override fun mangaReaderContent(
+        mangaId: String,
+        chapterId: String,
+        onBack: () -> Unit,
+        onNextChapter: (String) -> Unit,
+        initialPage: Int?,
+    ) = MangaReaderRoute(this, mangaId, chapterId, onBack, onNextChapter, initialPage)
 
     @Composable
     override fun mangaSourceBrowseContent(sourceId: Long, query: String, onBack: () -> Unit, onOpenManga: (String) -> Unit) =

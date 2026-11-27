@@ -179,7 +179,7 @@ internal fun WhereYourTimeWentCard(
                             color = FolioTheme.colors.onSurface, maxLines = 3,
                             overflow = TextOverflow.Ellipsis)
                         if (entry.author.isNotBlank() || entry.isManga) Text(
-                            if (entry.isManga) listOf("Manga", entry.author).filter { it.isNotBlank() }.joinToString(" · ") else entry.author,
+                            if (entry.isManga) listOf("Comics", entry.author).filter { it.isNotBlank() }.joinToString(" · ") else entry.author,
                             style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(shortMinutes(entry.minutes),
@@ -381,7 +381,7 @@ internal fun MangaStatsSection(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            FolioSectionHead(title = "Manga", eyebrow = "Also tracked")
+            FolioSectionHead(title = "Comics", eyebrow = "Also tracked")
             Spacer(Modifier.height(FolioTokens.space3))
             Row(modifier = Modifier.fillMaxWidth()) {
                 FolioFigure(

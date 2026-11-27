@@ -1,5 +1,12 @@
 package com.folio.reader.ui.manga
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -12,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.folio.reader.manga.MangaChapter
 import com.folio.reader.manga.MangaEntry
@@ -28,6 +36,7 @@ fun MangaReaderScreen(
     chapter: MangaChapter,
     onOpenChapter: (MangaChapter) -> Unit,
     onBack: () -> Unit,
+    initialPage: Int? = null,
 ) {
     com.folio.reader.tumble.PicaReadingContext(manga.title)
     val pages by viewModel.pages.collectAsState()
@@ -53,23 +62,41 @@ fun MangaReaderScreen(
     var returnPage by remember(chapterState?.id) { mutableStateOf<Int?>(null) }
     var pageMessage by remember { mutableStateOf<String?>(null) }
     fun seek(page: Int) {
-        if (returnPage == null) returnPage = localPage
-        viewModel.seekLocal(page)
+        if (page != localPage) {
+            if (returnPage == null) returnPage = localPage
+            viewModel.seekLocal(page)
+        }
         activeTool = null
+    }
+    fun addNote(chapterId: String, page: Int) {
+        editingNote = null
+        noteChapterId = chapterId
+        noteDialogPage = page
+    }
+    val addCurrentPageNote = {
+        chapterState?.let {
+            activeTool = null
+            addNote(it.id, localPage)
+        }
+        Unit
     }
     LaunchedEffect(pageMessage) {
         val message = pageMessage ?: return@LaunchedEffect
         kotlinx.coroutines.delay(3200)
         if (pageMessage == message) pageMessage = null
     }
-    LaunchedEffect(chapter.id) { viewModel.open(manga, chapter) }
-    DisposableEffect(chapter.id) {
+    LaunchedEffect(viewModel, chapter.id, initialPage) { viewModel.open(manga, chapter, initialPage) }
+    DisposableEffect(viewModel) {
         onDispose { vmScope.launch { viewModel.close() } }
     }
 
     FolioFieldOccluder()
     // Only uncovered gutters inherit the theme; source artwork is never tinted or filtered.
     val stage = lerp(Color.Black, FolioTheme.colors.background, .94f)
+    val scrubMotion = rememberMotionEnabled() && !LocalMotion.current.reduced
+    val scrubFade = rememberMotionAnimation<Float>(MotionKey.ReaderChromeToggle)
+    val scrubSlide = rememberMotionAnimation<IntOffset>(MotionKey.ReaderChromeToggle)
+    val chromeVisible = showControls && pages.isNotEmpty() && !loading && error == null
     BoxWithConstraints(Modifier.fillMaxSize().background(stage)) {
         val workspaceLayout = readerWorkspaceLayout(maxWidth, maxHeight, LocalDensity.current.fontScale)
         val reservedEnd = if (activeTool != null && workspaceLayout.docked) workspaceLayout.dockWidth else 0.dp
@@ -80,17 +107,24 @@ fun MangaReaderScreen(
                 CircularProgressIndicator(color = FolioTheme.colors.accentProgress)
             }
             error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                Column(Modifier.padding(horizontal = 28.dp).padding(vertical = 12.dp)
+                    .widthIn(max = 380.dp).readerIsland(FolioSoftShape(16.dp)).padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Icon(Icons.Filled.Warning, null, tint = FolioTheme.colors.onSurfaceVariant)
                     Text(error.orEmpty(), color = FolioTheme.colors.onSurface, style = FolioTheme.typography.bodyMedium)
-                    TextButton(onClick = viewModel::retry) { Text("Try again") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onBack) { Text("Go back") }
+                        Button(onClick = viewModel::retry) { Text("Retry chapter") }
+                    }
                 }
             }
             pages.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No pages in this chapter", color = FolioTheme.colors.onSurfaceVariant)
             }
-            else -> BoxWithConstraints(Modifier.fillMaxSize().folioBackdropSource()) {
+            else -> BoxWithConstraints(Modifier.fillMaxSize().then(
+                if (chromeVisible || !LocalFolioAndroidAppearance.current) Modifier.folioBackdropSource() else Modifier
+            )) {
                 // Preserve the reader's decode budget and all zoom/placeholder geometry.
                 val targetWidthPx = with(LocalDensity.current) { maxWidth.roundToPx() } * 3
                 when (mode) {
@@ -100,39 +134,50 @@ fun MangaReaderScreen(
                         extendingForward = extendingForward, targetWidthPx = targetWidthPx)
                     MangaReaderMode.PAGED_LTR, MangaReaderMode.PAGED_RTL -> PagedReader(
                         viewModel, pages, rtl = mode == MangaReaderMode.PAGED_RTL,
-                        onPageChanged = { viewModel.onPageChanged(it) }, onTap = { viewModel.toggleControls() },
+                        onTap = { viewModel.toggleControls() },
                         onLongPressPage = { pageActionKey = viewModel.pageKey(it) }, onOpenChapter = onOpenChapter,
                         targetWidthPx = targetWidthPx)
                     MangaReaderMode.PAGED_VERTICAL -> VerticalReader(
-                        viewModel, pages, onPageChanged = { viewModel.onPageChanged(it) },
+                        viewModel, pages,
                         onTap = { viewModel.toggleControls() }, onLongPressPage = { pageActionKey = viewModel.pageKey(it) },
-                        onOpenChapter = onOpenChapter, targetWidthPx = targetWidthPx)
+                        targetWidthPx = targetWidthPx)
                 }
             }
         }
-        ReaderSystemBars(showControls && pages.isNotEmpty())
+        ReaderSystemBars(chromeVisible)
         ReaderControls(
-            visible = showControls && pages.isNotEmpty(), mangaTitle = manga.title, mangaId = manga.id,
+            visible = chromeVisible, mangaTitle = manga.title, mangaId = manga.id,
             chapterName = chapterState?.name ?: chapter.name, pageCount = localCount,
             currentPage = localPage, mode = mode, rtl = mode == MangaReaderMode.PAGED_RTL,
             bookmarked = chapterState?.bookmarked == true, onToggleBookmark = { viewModel.toggleBookmark() },
             onShowNotes = { activeTool = ReaderTool.Saved }, onShowSettings = { activeTool = ReaderTool.Settings },
             onShowPages = { activeTool = ReaderTool.Pages }, onPreview = { previewPage = it },
-            onSeek = ::seek, onBack = { if (activeTool != null) activeTool = null else onBack() })
-        if (showControls && pages.isNotEmpty()) FolioStatusBarBand(inkBand = true)
+            onAddNote = addCurrentPageNote.takeIf { !loading && localCount > 0 }, onSeek = ::seek,
+            onBack = { if (activeTool != null) activeTool = null else onBack() })
+        if (chromeVisible) FolioStatusBarBand(inkBand = true)
 
-        val preview = previewPage
-        if (preview != null) {
-            Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp)
+        val preview = previewPage.takeIf { chromeVisible && activeTool == null }
+        AnimatedContent(
+            targetState = preview,
+            contentKey = { it != null },
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp),
+            transitionSpec = {
+                (if (scrubMotion) (fadeIn(scrubFade) + slideInVertically(scrubSlide) { it / 12 }) togetherWith fadeOut(scrubFade)
+                else EnterTransition.None togetherWith ExitTransition.None).using(null)
+            },
+            label = "manga-scrub-preview",
+        ) { page ->
+            if (page != null) Column(Modifier
                 .width(176.dp).readerIsland(FolioSoftShape(16.dp)).padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MangaCachedPage(viewModel, chapterState?.id.orEmpty(), preview,
-                    Modifier.fillMaxWidth().height(152.dp))
-                ReaderLocationLabel("PAGE ${preview + 1} / $localCount")
+                MangaCachedPage(viewModel, chapterState?.id.orEmpty(), page,
+                    Modifier.fillMaxWidth().height(152.dp), canRetry = false)
+                ReaderLocationLabel("PAGE ${page + 1} / $localCount")
                 Text("Release to go there", style = FolioTheme.typography.labelSmall,
                     color = FolioTheme.colors.onSurfaceVariant)
             }
-        } else if (returnPage != null && showControls && activeTool == null) {
+        }
+        if (preview == null && returnPage != null && chromeVisible && activeTool == null) {
             val origin = returnPage!!
             ReaderReturnButton("Page ${origin + 1}", onClick = {
                 viewModel.seekLocal(origin); returnPage = null
@@ -148,7 +193,11 @@ fun MangaReaderScreen(
         }
         MangaReaderWorkspace(activeTool, viewModel,
             onSelect = { activeTool = it }, onDismiss = { activeTool = null }, onSeek = ::seek,
-            onOpenChapter = { entry -> activeTool = null; onOpenChapter(entry) },
+            onOpenChapter = { entry ->
+                activeTool = null
+                if (entry.id != chapterState?.id) onOpenChapter(entry)
+            },
+            onAddNote = addCurrentPageNote.takeIf { !loading && error == null && localCount > 0 },
             onEditNote = { note -> editingNote = note; noteChapterId = note.chapterId; noteDialogPage = note.pageIndex },
             onOpenNote = { note ->
                 if (note.chapterId == chapterState?.id && returnPage == null) returnPage = localPage
@@ -162,8 +211,8 @@ fun MangaReaderScreen(
         val localIndex = if (slot != null) combinedIndex - slot.startIndex else combinedIndex
         PageActionsDialog(localIndex,
             onNote = {
-                pageActionKey = null; editingNote = null
-                noteChapterId = slot?.chapter?.id; noteDialogPage = localIndex
+                pageActionKey = null
+                (slot?.chapter?.id ?: chapterState?.id)?.let { addNote(it, localIndex) }
             },
             onSave = {
                 pageActionKey = null
@@ -178,8 +227,9 @@ fun MangaReaderScreen(
         val key = "${noteChapterId ?: chapterState?.id}:$localIndex:${editingNote?.id.orEmpty()}"
         NoteDialog(localIndex, editingNote,
             onSave = { content ->
-                viewModel.saveNote(content, localIndex, editingNote, noteChapterId)
-                noteDrafts = HashMap(noteDrafts).apply { remove(key) }
+                viewModel.saveNote(content, localIndex, editingNote, noteChapterId).also { saved ->
+                    if (saved) noteDrafts = HashMap(noteDrafts).apply { remove(key) }
+                }
             },
             onDismiss = { noteDialogPage = null }, draft = noteDrafts[key],
             onDraftChange = { noteDrafts = HashMap(noteDrafts).apply { put(key, it) } },

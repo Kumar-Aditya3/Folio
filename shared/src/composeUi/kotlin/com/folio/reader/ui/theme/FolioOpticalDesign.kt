@@ -1,7 +1,11 @@
 package com.folio.reader.ui.theme
 
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.BiasAbsoluteAlignment
 import androidx.compose.ui.graphics.Color
+
+/** Android narrows optical capture to navigation in Controls only; desktop keeps its own reach. */
+internal val LocalFolioAndroidAppearance = staticCompositionLocalOf { false }
 
 /** Keep the authored luminance and hue family while separating stock from colored glass. */
 internal fun materialStock(color: Color, quiet: Float): Color =

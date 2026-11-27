@@ -50,7 +50,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folio.reader.model.Book
@@ -383,7 +382,7 @@ private fun TagListView(
             EmptyState(
                 icon = Icons.AutoMirrored.Outlined.Label,
                 headline = "No tags yet",
-                body = "Tap + to create your first tag"
+                body = "Create a tag, then apply it to books or highlights."
             )
         }
     } else {
@@ -404,7 +403,7 @@ private fun TagListView(
             item(key = "tag-scope") {
                 Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FolioEyebrow("Books & highlights")
-                    Text("An index of your labels. Manga assignments are managed in series details and are not counted here.",
+                    Text("An index of your labels. Tags on comics are managed in series details and are not counted here.",
                         style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
                 }
             }
@@ -449,8 +448,7 @@ private fun TagListItem(
             Box(Modifier.size(12.dp).background(tagColor, CircleShape)
                 .border(1.dp, FolioTheme.colors.outline.copy(alpha = .4f), CircleShape))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(tag.name, style = FolioTheme.typography.titleMedium,
-                    color = FolioTheme.colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(tag.name, style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface)
                 Text(
                     "${tagCount.bookCount} book${if (tagCount.bookCount != 1) "s" else ""} · " +
                         "${tagCount.highlightCount} highlight${if (tagCount.highlightCount != 1) "s" else ""}",

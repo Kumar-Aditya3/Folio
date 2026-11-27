@@ -19,6 +19,8 @@ import com.folio.reader.narration.NarrationPlaybackService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 
 enum class FolioWidgetKind { Reading, Goal, Audiobook }
@@ -39,14 +41,19 @@ class WidgetRefreshWorker(context: Context, params: WorkerParameters) : Coroutin
             kind to manager.getAppWidgetIds(ComponentName(applicationContext, provider))
         }
         if (groups.all { it.second.isEmpty() }) Result.success() else {
+            val preferences = ReadingSurfacePreferences(applicationContext)
             val snapshot = (applicationContext as FolioApplication).graph.readingSurfaceSnapshot(
                 includeStats = groups.any { it.first == FolioWidgetKind.Goal && it.second.isNotEmpty() },
-                includeAudio = groups.any { it.first == FolioWidgetKind.Audiobook && it.second.isNotEmpty() })
+                includeAudio = groups.any { it.first == FolioWidgetKind.Audiobook && it.second.isNotEmpty() },
+                includeCovers = !preferences.hideWidgetTitlesAndCovers)
             groups.forEach { (kind, ids) -> ids.forEach { id ->
                 val options = manager.getAppWidgetOptions(id)
-                manager.updateAppWidget(id, views(applicationContext, snapshot, kind,
+                val card = views(applicationContext, snapshot, kind,
                     options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 280),
-                    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, defaultHeight(kind))))
+                    options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, defaultHeight(kind)),
+                    hideTitlesAndCovers = preferences.hideWidgetTitlesAndCovers)
+                currentCoroutineContext().ensureActive()
+                manager.updateAppWidget(id, card)
             } }
             Result.success()
         }
@@ -63,14 +70,21 @@ class WidgetRefreshWorker(context: Context, params: WorkerParameters) : Coroutin
         fun views(context: Context, snapshot: ReadingSurfaceSnapshot, goal: Boolean, width: Int = 280, height: Int = 184): RemoteViews =
             views(context, snapshot, if (goal) FolioWidgetKind.Goal else FolioWidgetKind.Reading, width, height)
 
-        fun views(context: Context, snapshot: ReadingSurfaceSnapshot, kind: FolioWidgetKind, width: Int = 280, height: Int = defaultHeight(kind)): RemoteViews {
+        fun views(
+            context: Context,
+            snapshot: ReadingSurfaceSnapshot,
+            kind: FolioWidgetKind,
+            width: Int = 280,
+            height: Int = defaultHeight(kind),
+            hideTitlesAndCovers: Boolean = false,
+        ): RemoteViews {
             val layout = when(kind) {
                 FolioWidgetKind.Reading -> R.layout.widget_continue_reading
                 FolioWidgetKind.Goal -> R.layout.widget_reading_goal
                 FolioWidgetKind.Audiobook -> R.layout.widget_audiobook
             }
             val views = RemoteViews(context.packageName, layout)
-            views.setImageViewBitmap(R.id.widget_glass, WidgetArtwork.glass(snapshot.accent, snapshot.surface, width - 8, height - 8,
+            views.setImageViewBitmap(R.id.widget_glass, WidgetArtwork.paintedPanel(snapshot.accent, snapshot.surface, width - 8, height - 8,
                 snapshot.glassOpacity, snapshot.sheen, snapshot.glassEffects))
             views.setInt(R.id.widget_glass, "setBackgroundResource", 0)
             views.setTextColor(R.id.widget_eyebrow, snapshot.accent)
@@ -102,10 +116,10 @@ class WidgetRefreshWorker(context: Context, params: WorkerParameters) : Coroutin
                 FolioWidgetKind.Reading -> {
                     views.setInt(R.id.widget_brand, "setColorFilter", snapshot.accent)
                     val entry = snapshot.entry
-                    views.setTextViewText(R.id.widget_title, entry?.title ?: "Your next page awaits")
-                    views.setTextViewText(R.id.widget_subtitle, entry?.subtitle ?: "A little time, a good story.")
-                    views.setTextViewText(R.id.widget_format, when (entry?.kind) {
-                        "manga" -> "MANGA"
+                    views.setTextViewText(R.id.widget_title, if (hideTitlesAndCovers && entry != null) "Your current read" else entry?.title ?: "Your next page awaits")
+                    views.setTextViewText(R.id.widget_subtitle, if (hideTitlesAndCovers && entry != null) "Your place is saved" else entry?.subtitle ?: "A little time, a good story.")
+                    views.setTextViewText(R.id.widget_format, when (entry?.kind.takeUnless { hideTitlesAndCovers }) {
+                        "manga" -> "COMICS"
                         "document" -> "DOCUMENT"
                         "book" -> "ON YOUR NIGHTSTAND"
                         else -> "YOUR READING ROOM"
@@ -113,7 +127,12 @@ class WidgetRefreshWorker(context: Context, params: WorkerParameters) : Coroutin
                     views.setTextColor(R.id.widget_format, (snapshot.ink and 0x00FFFFFF) or (150 shl 24))
                     views.setViewVisibility(R.id.widget_format, if (width < 280 || largeText) View.GONE else View.VISIBLE)
                     views.setTextColor(R.id.widget_action, snapshot.accent)
-                    views.setTextViewText(R.id.widget_action, if (entry == null) "Open library" else if (width < 180) "Read on" else "Continue reading")
+                    val action = when (entry?.kind) {
+                        null -> "Open library"
+                        "manga" -> if (hideTitlesAndCovers) "Open in Folio" else "Open comic"
+                        else -> if (width < 180) "Read on" else "Continue reading"
+                    }
+                    views.setTextViewText(R.id.widget_action, action)
                     views.setTextViewTextSize(R.id.widget_action, android.util.TypedValue.COMPLEX_UNIT_SP, if (compact) 11f else 12f)
                     views.setImageViewBitmap(R.id.widget_read_arrow, WidgetArtwork.readingArrow(snapshot.accent))
                     views.setTextViewText(R.id.widget_progress_label, "${entry?.progress ?: 0}%")
@@ -124,14 +143,20 @@ class WidgetRefreshWorker(context: Context, params: WorkerParameters) : Coroutin
                         if (compact) 16f else if (largeText && height < 200) 19f else 22f)
                     views.setImageViewBitmap(R.id.widget_progress, WidgetArtwork.progress(entry?.progress ?: 0, snapshot.accent, snapshot.ink, width - 40))
                     views.setViewVisibility(R.id.widget_progress, if (entry != null && !(height < 176 && largeText)) View.VISIBLE else View.GONE)
-                    val showCover = entry != null && width >= 180 && height >= 156
+                    val showCover = !hideTitlesAndCovers && entry != null && width >= 180 && height >= 156
                     views.setViewVisibility(R.id.widget_cover, if (showCover && !compact) View.VISIBLE else View.GONE)
                     views.setViewVisibility(R.id.widget_cover_compact, if (showCover && compact) View.VISIBLE else View.GONE)
                     if (showCover) views.setImageViewBitmap(if (compact) R.id.widget_cover_compact else R.id.widget_cover,
                         WidgetArtwork.readingJacket(entry?.cover, snapshot.accent, snapshot.surface))
-                    views.setContentDescription(R.id.widget_root, entry?.let {
-                        "Continue reading ${it.title}, ${it.progress}% complete, ${it.subtitle}"
-                    } ?: "Open your Folio library")
+                    if (hideTitlesAndCovers) {
+                        views.setImageViewBitmap(R.id.widget_cover, null)
+                        views.setImageViewBitmap(R.id.widget_cover_compact, null)
+                    }
+                    views.setContentDescription(R.id.widget_root, when {
+                        entry == null -> "Open your Folio library"
+                        hideTitlesAndCovers -> "$action, ${entry.progress}% complete"
+                        else -> "$action ${entry.title}, ${entry.progress}% complete, ${entry.subtitle}"
+                    })
                     views.setOnClickPendingIntent(R.id.widget_root, ReadingSurfaceIntents.pending(context, entry?.kind ?: "library", entry?.id.orEmpty()))
                 }
                 FolioWidgetKind.Audiobook -> {
@@ -144,13 +169,18 @@ class WidgetRefreshWorker(context: Context, params: WorkerParameters) : Coroutin
                     views.setViewVisibility(R.id.widget_disc, if (!small && showDisc) View.VISIBLE else View.GONE)
                     views.setViewVisibility(R.id.widget_disc_compact, if (small && showDisc) View.VISIBLE else View.GONE)
                     if (showDisc) views.setImageViewBitmap(if(small) R.id.widget_disc_compact else R.id.widget_disc,
-                        WidgetArtwork.listeningDisc(entry?.cover, entry?.progress ?: 0, snapshot.accent, snapshot.ink, snapshot.surface))
-                    views.setTextViewText(R.id.widget_title, entry?.title ?: "A story, out loud")
+                        WidgetArtwork.listeningDisc(entry?.cover.takeUnless { hideTitlesAndCovers }, entry?.progress ?: 0,
+                            snapshot.accent, snapshot.ink, snapshot.surface))
+                    if (hideTitlesAndCovers) {
+                        if (small || !showDisc) views.setImageViewBitmap(R.id.widget_disc, null)
+                        if (!small || !showDisc) views.setImageViewBitmap(R.id.widget_disc_compact, null)
+                    }
+                    views.setTextViewText(R.id.widget_title, if (hideTitlesAndCovers && entry != null) "Your audiobook" else entry?.title ?: "A story, out loud")
                     views.setTextViewTextSize(R.id.widget_title, android.util.TypedValue.COMPLEX_UNIT_SP, if (height < 124) 15f else if (small || height < 200) 17f else 21f)
                     views.setInt(R.id.widget_title, "setMaxLines", if (height < 200) 1 else 2)
-                    views.setTextViewText(R.id.widget_audio_chapter, entry?.chapter?.takeIf { it.isNotBlank() }
-                        ?: entry?.author?.takeIf { it.isNotBlank() } ?: "Your listening shelf")
-                    views.setViewVisibility(R.id.widget_audio_chapter, if (short || (largeText && height < 240)) View.GONE else View.VISIBLE)
+                    views.setTextViewText(R.id.widget_audio_chapter, if (hideTitlesAndCovers) "" else
+                        entry?.chapter?.takeIf { it.isNotBlank() } ?: entry?.author?.takeIf { it.isNotBlank() } ?: "Your listening shelf")
+                    views.setViewVisibility(R.id.widget_audio_chapter, if (hideTitlesAndCovers || short || (largeText && height < 240)) View.GONE else View.VISIBLE)
                     views.setTextColor(R.id.widget_audio_chapter, (snapshot.ink and 0x00FFFFFF) or (200 shl 24))
                     val speed = entry?.speed?.let { if (it % 1f == 0f) "${it.toInt()}×" else "${it}×" }.orEmpty()
                     views.setTextViewText(R.id.widget_subtitle, when {

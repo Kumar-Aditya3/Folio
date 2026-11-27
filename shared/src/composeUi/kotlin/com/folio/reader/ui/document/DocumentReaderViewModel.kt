@@ -1,5 +1,6 @@
 package com.folio.reader.ui.document
 
+import androidx.compose.ui.graphics.ImageBitmap
 import com.folio.reader.database.DocumentRepository
 import com.folio.reader.model.Document
 import com.folio.reader.model.DocumentBookmark
@@ -241,9 +242,13 @@ class DocumentReaderViewModel(
         navigateTo(target)
     }
 
-    internal fun previewProgress(progress: Float, origin: DocumentNavigationPoint? = null) {
-        val target = progressTarget(progress) ?: return
-        showPreview(target, documentNavigationLabel(target, _state.value.pageCount), origin)
+    internal fun previewProgress(
+        progress: Float,
+        origin: DocumentNavigationPoint? = null,
+        fixedPageThumbnail: ((Int) -> ImageBitmap?)? = null,
+    ): Boolean {
+        val target = progressTarget(progress) ?: return false
+        return showPreview(target, documentNavigationLabel(target, _state.value.pageCount), origin, fixedPageThumbnail)
     }
 
     internal fun windowSeekFraction(progress: Float): Float {
@@ -256,8 +261,12 @@ class DocumentReaderViewModel(
         if (_state.value.fixedPageNavigationRequest == null) setCurrentPage(pageIndex)
     }
 
-    internal fun previewBookmark(bookmark: DocumentBookmark, origin: DocumentNavigationPoint? = null) {
-        if (bookmark.documentId != documentId) return
+    internal fun previewBookmark(
+        bookmark: DocumentBookmark,
+        origin: DocumentNavigationPoint? = null,
+        fixedPageThumbnail: ((Int) -> ImageBitmap?)? = null,
+    ): Boolean {
+        if (bookmark.documentId != documentId) return false
         val state = _state.value
         val progress = when (val locator = bookmark.locator) {
             is DocumentLocator.FixedPage -> pageProgress(locator.pageIndex, state.pageCount)
@@ -269,14 +278,27 @@ class DocumentReaderViewModel(
             )
         }
         val target = DocumentNavigationPoint(bookmark.locator, progress, state.mode, state.rotationDegrees)
-        showPreview(target, bookmark.label ?: documentNavigationLabel(target, state.pageCount), origin)
+        return showPreview(target, bookmark.label ?: documentNavigationLabel(target, state.pageCount), origin, fixedPageThumbnail)
     }
 
-    private fun showPreview(target: DocumentNavigationPoint, label: String, origin: DocumentNavigationPoint?) {
-        val start = _state.value.preview?.origin ?: origin ?: _state.value.navigationPoint() ?: return
+    /** A thumbnail-aware workspace skips empty fixed-page previews; true means close the workspace. */
+    private fun showPreview(
+        target: DocumentNavigationPoint,
+        label: String,
+        origin: DocumentNavigationPoint?,
+        fixedPageThumbnail: ((Int) -> ImageBitmap?)?,
+    ): Boolean {
+        val start = _state.value.preview?.origin ?: origin ?: _state.value.navigationPoint() ?: return false
+        val page = target.locator as? DocumentLocator.FixedPage
+        val thumbnail = page?.let { fixedPageThumbnail?.invoke(it.pageIndex) }
+        if (page != null && fixedPageThumbnail != null && thumbnail == null) {
+            cancelPreview()
+            if (target != start) openWithReturn(start, target)
+            return true
+        }
         previewJob?.cancel()
         val preview = DocumentNavigationPreview(start, target, label,
-            loading = target.locator is DocumentLocator.Reflowable && reflowableChunks.isNotEmpty())
+            loading = target.locator is DocumentLocator.Reflowable && reflowableChunks.isNotEmpty(), thumbnail = thumbnail)
         _state.value = _state.value.copy(preview = preview)
         if (target.locator is DocumentLocator.Reflowable && reflowableChunks.isNotEmpty()) {
             val (index, local) = reflowableLanding(target.normalizedProgress, reflowableChunks.size)
@@ -290,6 +312,7 @@ class DocumentReaderViewModel(
                 }
             }
         }
+        return false
     }
 
     internal fun cancelPreview() {
@@ -300,8 +323,12 @@ class DocumentReaderViewModel(
     internal fun commitPreview() {
         val preview = _state.value.preview ?: return
         cancelPreview()
-        _state.value = _state.value.copy(returnPoint = preview.origin, controlsVisible = true)
-        navigateTo(preview.target)
+        openWithReturn(preview.origin, preview.target)
+    }
+
+    private fun openWithReturn(origin: DocumentNavigationPoint, target: DocumentNavigationPoint) {
+        _state.value = _state.value.copy(returnPoint = origin, controlsVisible = true)
+        navigateTo(target)
     }
 
     internal fun returnToOrigin() {

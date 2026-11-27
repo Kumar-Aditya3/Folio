@@ -15,8 +15,13 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.Toc
@@ -98,6 +103,7 @@ internal fun readerWorkspaceFill(alpha: Float): Float {
 }
 
 /** One shell: a reachable bottom instrument on phones, a page-adjacent pane on wide windows. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ReaderWorkspace(
     active: ReaderTool?,
@@ -206,26 +212,37 @@ internal fun ReaderWorkspace(
                         .background(FolioTheme.colors.outline, androidx.compose.foundation.shape.CircleShape))
                 }
                 }
-                val compactTabs = paneWidth < 344.dp || LocalDensity.current.fontScale > 1.25f
+                val scale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
+                val scrollTabs = (paneWidth - 16.dp) < (62.dp * scale) * tools.size
                 val tabWidth = (paneWidth - 16.dp) / tools.size
                 val tabOffset by animateDpAsState(8.dp + tabWidth * tools.indexOf(selected).coerceAtLeast(0) + (tabWidth - 24.dp) / 2,
                     rememberMotionAnimation<Dp>(MotionKey.ReaderChromeToggle), label = "reader-tool-marker")
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+                    .then(if (scrollTabs) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+                    .selectableGroup()) {
                     tools.forEach { tool ->
                         val chosen = tool == selected
-                        Column(Modifier.weight(1f).selectable(chosen, role = Role.Tab,
+                        val requester = remember(tool) { BringIntoViewRequester() }
+                        LaunchedEffect(chosen, scrollTabs) {
+                            if (chosen && scrollTabs && spatialMotion && active != null) requester.bringIntoView()
+                        }
+                        val slot = if (scrollTabs) Modifier.width(72.dp * scale).bringIntoViewRequester(requester)
+                            else Modifier.weight(1f)
+                        Column(slot.selectable(chosen, role = Role.Tab,
                             onClick = { if (!chosen) { focus.clearFocus(); keyboard?.hide(); onSelect(tool) } })
                             .heightIn(min = 48.dp).padding(vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            Icon(tool.icon, tool.label, Modifier.size(19.dp),
+                            Icon(tool.icon, null, Modifier.size(19.dp),
                                 tint = if (chosen) FolioTheme.colors.primary else FolioTheme.colors.onSurfaceVariant)
-                            if (!compactTabs) Text(tool.label, style = FolioTheme.typography.labelSmall,
+                            Text(tool.label, style = FolioTheme.typography.labelSmall,
                                 color = if (chosen) FolioTheme.colors.onSurface else FolioTheme.colors.onSurfaceVariant,
-                                maxLines = 1, modifier = Modifier.padding(top = 5.dp), overflow = TextOverflow.Ellipsis)
+                                maxLines = 2, modifier = Modifier.padding(top = 4.dp), overflow = TextOverflow.Ellipsis)
+                            if (scrollTabs) Box(Modifier.padding(top = 5.dp).width(24.dp).height(2.dp)
+                                .background(if (chosen) FolioTheme.colors.primary else androidx.compose.ui.graphics.Color.Transparent))
                         }
                     }
                 }
-                Box(Modifier.offset(x = tabOffset).width(24.dp).height(2.dp).background(FolioTheme.colors.primary))
+                if (!scrollTabs) Box(Modifier.offset(x = tabOffset).width(24.dp).height(2.dp).background(FolioTheme.colors.primary))
                 Box(Modifier.fillMaxWidth().height(.75.dp).background(FolioTheme.colors.outlineVariant))
                 CompositionLocalProvider(LocalReaderWorkspace provides true) {
                     // No `imePadding()` here. The window is edge-to-edge (`enableEdgeToEdge()`), so

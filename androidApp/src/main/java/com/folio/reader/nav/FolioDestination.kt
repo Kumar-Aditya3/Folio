@@ -19,7 +19,7 @@ object FolioRoutes {
     const val DOCUMENT_READER = "document/{documentId}"
     const val BOOK_DETAIL = "book/{bookId}"
     const val MANGA_DETAIL = "manga/{mangaId}"
-    const val MANGA_READER = "mangaReader/{mangaId}/{chapterId}"
+    const val MANGA_READER = "mangaReader/{mangaId}/{chapterId}?page={page}"
     const val MANGA_SOURCE_BROWSE = "source/{sourceId}?query={query}"
     const val SEARCH = "search"
     /**
@@ -92,11 +92,12 @@ object FolioDestination {
 
     fun mangaDetail(mangaId: String): String = "manga/${enc(mangaId)}"
 
-    fun mangaReader(mangaId: String, chapterId: String): String =
-        "mangaReader/${enc(mangaId)}/${enc(chapterId)}"
+    fun mangaReader(mangaId: String, chapterId: String, pageIndex: Int? = null): String =
+        "mangaReader/${enc(mangaId)}/${enc(chapterId)}" +
+            (pageIndex?.takeIf { it >= 0 }?.let { "?page=$it" } ?: "")
 
     fun mangaSourceBrowse(sourceId: Long, query: String = ""): String =
-        "source/$sourceId?query=${java.net.URLEncoder.encode(query, "UTF-8")}"
+        "source/$sourceId?query=${enc(query)}"
 
     fun settings(category: String): String = "settings/$category"
 }
@@ -111,6 +112,7 @@ object FolioNavArgs {
     const val LOC = "loc"
     const val MANGA_ID = "mangaId"
     const val CHAPTER_ID = "chapterId"
+    const val PAGE = "page"
     const val SOURCE_ID = "sourceId"
     const val QUERY = "query"
     const val CATEGORY = "category"

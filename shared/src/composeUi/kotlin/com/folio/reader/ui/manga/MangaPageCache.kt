@@ -156,6 +156,9 @@ internal fun ReaderPage(
     }
 
     val zoom by viewModel.zoom.collectAsState()
+    val tap by androidx.compose.runtime.rememberUpdatedState(onTap)
+    val doubleTap by androidx.compose.runtime.rememberUpdatedState(onDoubleTap)
+    val longPress by androidx.compose.runtime.rememberUpdatedState(onLongPress)
     var offsetX by remember(cacheKey) { mutableFloatStateOf(0f) }
     var offsetY by remember(cacheKey) { mutableFloatStateOf(0f) }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
@@ -221,7 +224,7 @@ internal fun ReaderPage(
                             pos.x > size.width * 2f / 3f -> 1
                             else -> 0
                         }
-                        onTap(zone)
+                        tap(zone)
                     },
                     onDoubleTap = { pos ->
                         offsetX = 0f
@@ -229,10 +232,10 @@ internal fun ReaderPage(
                         // pos is page-local; the webtoon compensation anchors on
                         // the reader frame, so convert through window space.
                         // Paged modes ignore the position entirely.
-                        onDoubleTap(pageCoords?.localToWindow(pos) ?: pos)
+                        doubleTap(pageCoords?.localToWindow(pos) ?: pos)
                     },
                     // A two-finger gesture is a zoom, not a hold: no note/save sheet.
-                    onLongPress = { if (!pinchActive) onLongPress() },
+                    onLongPress = { if (!pinchActive) longPress() },
                 )
             }
             .then(

@@ -103,6 +103,7 @@ fun MangaDetailScreen(
     onRead: (MangaEntry, MangaChapter) -> Unit,
     onBack: () -> Unit,
     onRemoveFromLibrary: ((MangaEntry) -> Unit)? = null,
+    recordHistoryOnOpen: Boolean = true,
     onOpenSource: ((Long) -> Unit)? = null,
 ) {
     val manga by viewModel.manga.collectAsState()
@@ -137,10 +138,12 @@ fun MangaDetailScreen(
     var tagPickerOpen by remember { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var confirmRemoval by remember { mutableStateOf(false) }
+    var offlineRemoval by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingCancellation by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val displayChapters = remember(chapters, sortAscending, chapterFilter, downloadStates) {
         val matching = if (chapterFilter == ChapterFilter.DOWNLOADED) chapters.filter {
-            it.downloadedPages > 0 || downloadStates[it.id]?.status == MangaDownloadStatus.DOWNLOADED
+            it.hasOfflineCopy(downloadStates[it.id])
         } else viewModel.applyFilter(chapters)
         val filtered = matching.sortedWith(STORY_ORDER)
         if (sortAscending) filtered else filtered.reversed()
@@ -183,12 +186,19 @@ fun MangaDetailScreen(
         }
     }
     val hasUnread = remember(chapters) { chapters.any { !it.read } }
-    val activeDownloads = downloadStates.values.count { it.status != MangaDownloadStatus.DOWNLOADED }
+    val pendingDownloadIds = remember(downloadStates) {
+        downloadStates.values.filter { it.status != MangaDownloadStatus.DOWNLOADED }.mapTo(mutableSetOf()) { it.id }
+    }
+    val activeDownloads = pendingDownloadIds.size
+    val selectedShown = displayChapters.filter { it.id in selectedChapterIds }
+    val selectedShownIds = selectedShown.mapTo(mutableSetOf()) { it.id }
+    val selectedOfflineIds = selectedShown.filter { it.hasOfflineCopy(downloadStates[it.id]) }.mapTo(mutableSetOf()) { it.id }
+    val manageDownloads = downloadsAvailable && !m.isLocal
     val launchContinue: () -> Unit = {
         scope.launch {
             val target = viewModel.nextChapterToRead()
             if (target != null) {
-                viewModel.recordHistory(target.id)
+                if (recordHistoryOnOpen) viewModel.recordHistory(target.id)
                 onRead(m, target)
             }
         }
@@ -204,7 +214,7 @@ fun MangaDetailScreen(
             // Chapter selection swaps the regular chrome for bulk actions in the same
             // bar — no extra block, no layout shift below.
             FolioTopBar(
-                title = "${selectedChapterIds.size} selected",
+                title = "${selectedShownIds.size} of ${displayChapters.size} selected",
                 modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
                 navigationIcon = {
                     IconButton(onClick = { viewModel.clearChapterSelection() }) {
@@ -212,22 +222,27 @@ fun MangaDetailScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { viewModel.selectAllChapters() }) {
-                        Icon(Icons.Filled.SelectAll, contentDescription = "Select all")
+                    IconButton(onClick = { viewModel.selectShownChapters(displayChapters) }, enabled = displayChapters.isNotEmpty()) {
+                        Icon(Icons.Filled.SelectAll, contentDescription = "Select all ${displayChapters.size} shown chapters")
                     }
-                    IconButton(onClick = { viewModel.bulkMarkRead(true) }) {
-                        Icon(Icons.Filled.CheckCircle, contentDescription = "Mark read")
-                    }
-                    IconButton(onClick = { viewModel.bulkMarkRead(false) }) {
-                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Mark unread")
-                    }
-                    if (downloadsAvailable && !m.isLocal) {
-                        IconButton(onClick = { viewModel.bulkDownload() }) {
-                            Icon(Icons.Filled.Download, contentDescription = "Download")
+                    Box {
+                        var bulkOpen by remember { mutableStateOf(false) }
+                        IconButton(onClick = { bulkOpen = true }, enabled = selectedShownIds.isNotEmpty()) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Selected chapter actions")
                         }
-                    }
-                    IconButton(onClick = { viewModel.bulkDeleteDownloads() }) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Delete downloads", tint = FolioTheme.colors.error)
+                        FolioMenu(bulkOpen, { bulkOpen = false }) {
+                            DropdownMenuItem(text = { Text("Mark selected as read") },
+                                onClick = { bulkOpen = false; viewModel.bulkMarkRead(true, selectedShownIds) })
+                            DropdownMenuItem(text = { Text("Mark selected as unread") },
+                                onClick = { bulkOpen = false; viewModel.bulkMarkRead(false, selectedShownIds) })
+                            if (manageDownloads) {
+                                DropdownMenuItem(text = { Text("Download selected chapters") },
+                                    onClick = { bulkOpen = false; viewModel.bulkDownload(selectedShownIds) })
+                                DropdownMenuItem(text = { Text("Remove offline files (${selectedOfflineIds.size})") },
+                                    enabled = selectedOfflineIds.isNotEmpty(),
+                                    onClick = { bulkOpen = false; offlineRemoval = selectedOfflineIds })
+                            }
+                        }
                     }
                 },
             )
@@ -330,7 +345,7 @@ fun MangaDetailScreen(
                                 if (activeDownloads > 0) DropdownMenuItem(
                                     text = { Text("Cancel series downloads ($activeDownloads)") },
                                     leadingIcon = { Icon(Icons.Filled.Close, null) },
-                                    onClick = { moreOpen = false; viewModel.cancelAllDownloads() },
+                                    onClick = { moreOpen = false; pendingCancellation = pendingDownloadIds },
                                 )
                             }
                             HorizontalDivider()
@@ -358,6 +373,31 @@ fun MangaDetailScreen(
                 destructive = true,
                 onConfirm = { viewModel.toggleInLibrary() },
                 onDismiss = { confirmRemoval = false },
+            )
+        }
+
+        if (offlineRemoval.isNotEmpty()) {
+            val confirmedIds = offlineRemoval
+            val count = confirmedIds.size
+            ConfirmDialog(
+                title = "Remove offline files?",
+                message = "Remove the downloaded files for $count ${if (count == 1) "chapter" else "chapters"} from this device? Reading progress, bookmarks, and notes will be kept.",
+                confirmText = "Remove files",
+                destructive = true,
+                onConfirm = { viewModel.deleteDownloads(confirmedIds) },
+                onDismiss = { offlineRemoval = emptySet() },
+            )
+        }
+
+        if (pendingCancellation.isNotEmpty()) {
+            val ids = pendingCancellation
+            ConfirmDialog(
+                title = if (ids.size == 1) "Remove download from queue?" else "Remove ${ids.size} downloads from queue?",
+                message = "Partially downloaded files will be removed. Completed downloads and reading progress will be kept.",
+                confirmText = "Remove from queue",
+                destructive = true,
+                onConfirm = { viewModel.cancelDownloads(ids) },
+                onDismiss = { pendingCancellation = emptySet() },
             )
         }
 
@@ -640,7 +680,7 @@ fun MangaDetailScreen(
                     }
                     Text(
                         if (m.isLocal) "Imported on this device"
-                        else "${chapters.count { it.downloadedPages > 0 || downloadStates[it.id]?.status == MangaDownloadStatus.DOWNLOADED }} chapters downloaded" +
+                        else "${chapters.count { it.hasOfflineCopy(downloadStates[it.id]) }} chapters downloaded" +
                             if (activeDownloads > 0) " / $activeDownloads in this series' queue" else "",
                         style = FolioTheme.typography.bodySmall,
                         color = FolioTheme.colors.onSurfaceVariant,
@@ -672,20 +712,24 @@ fun MangaDetailScreen(
                 ChapterRow(
                     chapter = chapter,
                     download = downloadStates[chapter.id],
-                    downloadsAvailable = downloadsAvailable && !m.isLocal,
+                    downloadsAvailable = manageDownloads,
                     selected = chapter.id in selectedChapterIds,
                     inSelectionMode = chapterSelectionMode,
                     onRead = {
                         if (chapterSelectionMode) viewModel.toggleChapterSelection(chapter.id)
-                        else { viewModel.recordHistory(chapter.id); onRead(m, chapter) }
+                        else {
+                            if (recordHistoryOnOpen) viewModel.recordHistory(chapter.id)
+                            onRead(m, chapter)
+                        }
                     },
                     onLongClick = { viewModel.toggleChapterSelection(chapter.id) },
                     onToggleRead = { viewModel.toggleRead(chapter) },
                     onMarkPrevious = { viewModel.markPreviousAsRead(chapter) },
                     onToggleBookmark = { viewModel.toggleBookmark(chapter) },
                     onDownload = { viewModel.download(chapter) },
-                    onCancelDownload = { viewModel.cancelDownload(chapter) },
-                    onDeleteDownload = { viewModel.deleteDownload(chapter) },
+                    onRetryDownload = { viewModel.retryDownload(chapter) },
+                    onCancelDownload = { downloadStates[chapter.id]?.let { pendingCancellation = setOf(it.id) } },
+                    onDeleteDownload = { offlineRemoval = setOf(chapter.id) },
                 )
             }
         }
@@ -711,8 +755,9 @@ private fun ResumeReadingButton(
 
 @Composable
 internal fun MangaSourceLink(sourceName: String, sourceId: Long, onOpenSource: ((Long) -> Unit)?) {
-    FolioEyebrow(sourceName, accent = FolioTheme.colors.accentDiscovery,
+    val sourceLabel = mangaSourceLabel(sourceId, sourceName)
+    FolioEyebrow(sourceLabel, accent = FolioTheme.colors.accentDiscovery,
         modifier = Modifier.clickable(enabled = onOpenSource != null,
-            onClickLabel = "Browse $sourceName") { onOpenSource?.invoke(sourceId) }
+            onClickLabel = "Browse $sourceLabel") { onOpenSource?.invoke(sourceId) }
             .padding(vertical = 8.dp))
 }

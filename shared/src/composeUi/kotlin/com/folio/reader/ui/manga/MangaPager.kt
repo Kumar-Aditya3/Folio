@@ -1,5 +1,6 @@
 package com.folio.reader.ui.manga
 
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.forEachGesture
 import androidx.compose.foundation.horizontalScroll
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -22,11 +24,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -36,14 +40,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.folio.reader.manga.MangaChapter
 import com.folio.reader.manga.MangaPageRef
 import com.folio.reader.ui.theme.FolioHaptic
+import com.folio.reader.ui.theme.FolioHaptics
 import com.folio.reader.ui.theme.FolioTokens
+import com.folio.reader.ui.theme.LocalMotion
+import com.folio.reader.ui.theme.MotionKey
 import com.folio.reader.ui.theme.rememberFolioHaptics
+import com.folio.reader.ui.theme.rememberMotionAnimation
+import com.folio.reader.ui.theme.rememberMotionEnabled
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -191,7 +205,6 @@ internal fun PagedReader(
     viewModel: MangaReaderViewModel,
     pages: List<MangaPageRef>,
     rtl: Boolean,
-    onPageChanged: (Int) -> Unit,
     onTap: () -> Unit,
     onLongPressPage: (Int) -> Unit,
     onOpenChapter: (MangaChapter) -> Unit,
@@ -203,67 +216,54 @@ internal fun PagedReader(
     )
     val scope = rememberCoroutineScope()
     val zoom by viewModel.zoom.collectAsState()
+    val motionEnabled = rememberMotionEnabled()
+    val reduced = LocalMotion.current.reduced
+    val turnSpec = rememberMotionAnimation<Float>(MotionKey.ReaderChromeToggle)
 
-    fun goNext() {
-        val current = pagerState.currentPage
-        if (current < pages.size - 1) scope.launch { pagerState.animateScrollToPage(current + 1) }
-    }
-
-    fun goPrev() {
-        val current = pagerState.currentPage
-        if (current > 0) {
-            scope.launch { pagerState.animateScrollToPage(current - 1) }
-        } else {
-            viewModel.previousBeyond()?.let { onOpenChapter(it) }
+    fun turn(delta: Int) {
+        if (pagerState.isScrollInProgress || viewModel.zoom.value > 1f) return
+        val target = pagerState.settledPage + delta
+        if (target in pages.indices) {
+            scope.launch {
+                turnMangaPager(pagerState, target, motionEnabled, reduced, turnSpec)
+            }
+        } else if (target < 0) {
+            viewModel.previousBeyond()?.let(onOpenChapter)
         }
     }
 
-    val pageHaptics = rememberFolioHaptics()
-    LaunchedEffect(pagerState) {
-        // Skip the initial emission so opening a chapter doesn't tick; every real
-        // turn after that gets the paper-thin PageTurn feel.
-        var firstEmission = true
-        snapshotFlow { pagerState.currentPage }.collect { page ->
-            if (!firstEmission) pageHaptics.play(FolioHaptic.PageTurn)
-            firstEmission = false
-            onPageChanged(page)
-        }
-    }
-    // Explicit seeks (resume, slider) drive the pager; the position tracker itself
-    // never scrolls, so natural page turns cannot fight back.
-    LaunchedEffect(Unit) {
-        viewModel.seekRequests.collect { target ->
-            pagerState.scrollToPage(target.coerceIn(0, (viewModel.pages.value.size - 1).coerceAtLeast(0)))
-        }
-    }
+    TrackMangaPager(pagerState, viewModel)
 
-    HorizontalPager(
-        state = pagerState,
-        modifier = Modifier.fillMaxSize(),
-        reverseLayout = rtl,
-        beyondViewportPageCount = 1,
-        // While zoomed the pan gesture owns the finger; paging returns after reset.
-        userScrollEnabled = zoom <= 1f,
-    ) { index ->
-        ReaderPage(
-            viewModel = viewModel,
-            index = index,
+    // Reading direction belongs to the title, not the device's UI locale.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        HorizontalPager(
+            state = pagerState,
             modifier = Modifier.fillMaxSize(),
-            fit = true,
-            zoomable = true,
-            tapZones = true,
-            rtl = rtl,
-            targetWidthPx = targetWidthPx,
-            onTap = { zone ->
-                when (zone) {
-                    -1 -> if (rtl) goNext() else goPrev()
-                    1 -> if (rtl) goPrev() else goNext()
-                    else -> onTap()
-                }
-            },
-            onDoubleTap = { viewModel.resetZoom() },
-            onLongPress = { onLongPressPage(index) },
-        )
+            reverseLayout = rtl,
+            beyondViewportPageCount = 1,
+            // While zoomed the pan gesture owns the finger; paging returns after reset.
+            userScrollEnabled = zoom <= 1f,
+        ) { index ->
+            ReaderPage(
+                viewModel = viewModel,
+                index = index,
+                modifier = Modifier.fillMaxSize(),
+                fit = true,
+                zoomable = true,
+                tapZones = true,
+                rtl = rtl,
+                targetWidthPx = targetWidthPx,
+                onTap = { zone ->
+                    when (zone) {
+                        -1 -> turn(if (rtl) 1 else -1)
+                        1 -> turn(if (rtl) -1 else 1)
+                        else -> onTap()
+                    }
+                },
+                onDoubleTap = { viewModel.resetZoom() },
+                onLongPress = { onLongPressPage(index) },
+            )
+        }
     }
 }
 
@@ -272,10 +272,8 @@ internal fun PagedReader(
 internal fun VerticalReader(
     viewModel: MangaReaderViewModel,
     pages: List<MangaPageRef>,
-    onPageChanged: (Int) -> Unit,
     onTap: () -> Unit,
     onLongPressPage: (Int) -> Unit,
-    onOpenChapter: (MangaChapter) -> Unit,
     targetWidthPx: Int,
 ) {
     val pagerState = rememberPagerState(
@@ -284,16 +282,7 @@ internal fun VerticalReader(
     )
     val zoom by viewModel.zoom.collectAsState()
 
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }.collect { onPageChanged(it) }
-    }
-    // Explicit seeks (resume, slider) drive the pager; the position tracker itself
-    // never scrolls, so natural page turns cannot fight back.
-    LaunchedEffect(Unit) {
-        viewModel.seekRequests.collect { target ->
-            pagerState.scrollToPage(target.coerceIn(0, (viewModel.pages.value.size - 1).coerceAtLeast(0)))
-        }
-    }
+    TrackMangaPager(pagerState, viewModel)
 
     VerticalPager(
         state = pagerState,
@@ -313,6 +302,51 @@ internal fun VerticalReader(
             onLongPress = { onLongPressPage(index) },
         )
     }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun TrackMangaPager(
+    pager: PagerState,
+    viewModel: MangaReaderViewModel,
+    pageHaptics: FolioHaptics = rememberFolioHaptics(),
+) {
+    val haptics by rememberUpdatedState(pageHaptics)
+    LaunchedEffect(pager, viewModel) {
+        fun bound(index: Int) = index.coerceIn(0, viewModel.pages.value.lastIndex.coerceAtLeast(0))
+        var lastSettled = bound(viewModel.currentIndex.value)
+        // Wait for layout, restore the saved position, then observe idle frames.
+        pager.scrollToPage(lastSettled)
+        launch {
+            viewModel.seekRequests.collect { pager.scrollToPage(bound(it)) }
+        }
+        // Do not treat a transient midpoint as a landing, including after a pinch
+        // interrupts a drag. The page must be idle and snapped to its anchor.
+        snapshotFlow {
+            pager.settledPage.takeIf {
+                !pager.isScrollInProgress && abs(pager.currentPageOffsetFraction) * pager.layoutInfo.pageSize <= 1f
+            }
+        }
+            .filterNotNull().distinctUntilChanged().collect { page ->
+                if (viewModel.loading.value) return@collect
+                viewModel.onPageChanged(page)
+                if (page != lastSettled) haptics.play(FolioHaptic.PageTurn)
+                lastSettled = page
+            }
+    }
+}
+
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+internal suspend fun turnMangaPager(
+    pager: PagerState,
+    target: Int,
+    motionEnabled: Boolean,
+    reduced: Boolean,
+    animationSpec: AnimationSpec<Float>,
+) {
+    if (motionEnabled && !reduced) pager.animateScrollToPage(target, animationSpec = animationSpec)
+    else pager.scrollToPage(target)
 }
 
 /**

@@ -18,11 +18,7 @@ class FirstRunPolicyTest {
     @Test fun anInterruptedFreshSetupResumesAfterAnUpdate() {
         assertTrue(needsFirstRunSetup(false, false, true, false))
     }
-    @Test fun choicesFollowWelcomeAndBackDoesNotCompleteSetup() {
-        assertEquals(listOf("Welcome", "Appearance", "Echoes", "Narration", "Notifications", "Ready"),
-            FirstRunStep.entries.map { it.name })
-        for (step in FirstRunStep.entries.dropLast(1)) assertEquals(step, step.next().previous())
-        assertEquals(FirstRunStep.Welcome, FirstRunStep.Welcome.previous())
-        assertEquals(FirstRunStep.Ready, FirstRunStep.Ready.next())
+    @Test fun acquisitionAndOptionalPreviewKeepTheirPersistedStepOrdinals() {
+        assertEquals(listOf(FirstRunStep.Welcome, FirstRunStep.Appearance), FirstRunStep.entries.toList())
     }
 }

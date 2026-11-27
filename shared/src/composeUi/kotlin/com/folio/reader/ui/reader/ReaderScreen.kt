@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -55,6 +59,7 @@ import com.folio.reader.model.spotLocator
 import com.folio.reader.settings.ReaderSettings
 import com.folio.reader.settings.forReaderContent
 import com.folio.reader.ui.components.FolioSharedKeys
+import com.folio.reader.ui.components.folioPredictiveBackScale
 import com.folio.reader.ui.components.pageBlockBandFraction
 import com.folio.reader.ui.components.pageBlockChapterStops
 import com.folio.reader.ui.components.pageBlockSeekTarget
@@ -139,6 +144,11 @@ fun ReaderScreen(
     onSettingsChange: (ReaderSettings) -> Unit = {},
     onHighlightParagraph: ((chapterId: String, paragraphIndex: Int, selectedText: String) -> Unit)? = null,
     onNoteSelection: ((chapterId: String, paragraphIndex: Int, selectedText: String, note: String) -> Unit)? = null,
+    onCommitSelectionNote: ((String, Int, String, String, (Boolean) -> Unit) -> Unit)? = null,
+    onCommitHighlightNote: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
+    onKeepPassage: ((String, Int, String, (Boolean) -> Unit) -> Unit)? = null,
+    backProgress: Float = 0f,
+    inlineReadingReturn: Boolean = false,
     onRetryChapter: (() -> Unit)? = null,
     onLinkClick: ((String) -> Unit)? = null,
     onResolveImage: suspend (chapterHref: String, src: String) -> String? = { _, _ -> null },
@@ -215,7 +225,7 @@ fun ReaderScreen(
     // that paints that HTML had not been handed the document yet, so the plate
     // vanished onto a blank paper frame and the text hard-cut in a beat later.
     // That gap was the reported flash. `contentPainted` flips on the surface's
-    // real first-paint (onPageFinished / onLoadEnd, via ChapterContent's
+    // first presentable page (or terminal recovery state, via ChapterContent's
     // onContentReady), so the plate now covers the blank frame and dissolves only
     // once there is text underneath it. Keyed on the book so a later chapter turn
     // never re-arms it.
@@ -227,9 +237,10 @@ fun ReaderScreen(
     // page hard-cutting in. `plateGone` latches when the fade finishes, which is
     // what finally drops the second copy of the cover key.
     var plateGone by remember(morphBookId) { mutableStateOf(false) }
-    val morphMotion = com.folio.reader.ui.theme.rememberMotionEnabled()
+    val morphMotion = com.folio.reader.ui.theme.rememberMotionEnabled() && !com.folio.reader.ui.theme.LocalMotion.current.reduced
+    val landingReady = contentPainted || loadError != null
     val plateAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (contentPainted) 0f else 1f,
+        targetValue = if (landingReady) 0f else 1f,
         animationSpec = if (morphMotion) com.folio.reader.ui.theme.rememberMotionAnimation<Float>(
             com.folio.reader.ui.theme.MotionKey.ReaderPlateDissolve,
         ) else androidx.compose.animation.core.snap(),
@@ -237,11 +248,11 @@ fun ReaderScreen(
     )
     // Drop the plate once it has fully faded (or at once under reduce-motion), so
     // the cover key is released rather than lingering for the whole session.
-    LaunchedEffect(contentPainted, plateAlpha, morphMotion) {
-        if (contentPainted && (plateAlpha <= 0.001f || !morphMotion)) plateGone = true
+    LaunchedEffect(landingReady, plateAlpha, morphMotion) {
+        if (landingReady && plateAlpha <= 0.001f) plateGone = true
     }
     val morphLanding = morphBookId?.takeIf {
-        !plateGone && currentChapter != null
+        morphMotion && !plateGone && currentChapter != null && loadError == null
     }
     // The shared-element cover key is published ONLY during the fly-in — before the
     // text paints. The moment it has painted, the plate stops being a shared element
@@ -257,7 +268,7 @@ fun ReaderScreen(
     // motionMorph) all but always finishes before the WebView's first paint, so the
     // morph itself is unaffected.
     val morphKey = morphBookId?.takeIf {
-        !contentPainted && currentChapter != null
+        morphMotion && !landingReady && currentChapter != null
     }
 
     // Desktop's embedded browser is a heavyweight native window that paints over
@@ -282,6 +293,10 @@ fun ReaderScreen(
     var returnOrigin by remember(position?.bookId) { mutableStateOf<ReadingPosition?>(null) }
     var selectionNote by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
     var selectionNoteText by remember { mutableStateOf("") }
+    var savingSelectionNote by remember { mutableStateOf(false) }
+    var selectionNoteFailed by remember { mutableStateOf(false) }
+    var savingPassage by remember { mutableStateOf(false) }
+    var passageFailure by remember { mutableStateOf(false) }
     var selectionNoteDraftKey by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
     var selectionNoteAnchor by remember { mutableStateOf<Rect?>(null) }
     var noteInWorkspace by remember { mutableStateOf(false) }
@@ -626,11 +641,28 @@ fun ReaderScreen(
             bookmarks.any { it.chapterId == pos.chapterId && locatorsMatch(it.locator, pos.spotLocator()) }
         } ?: false
     }
-    val selectionConsumed: () -> Unit = { pageSelection = null; pageSelectionBounds = null; clearSelTick++ }
+    val selectionConsumed: () -> Unit = { pageSelection = null; pageSelectionBounds = null; passageFailure = false; clearSelTick++ }
+    fun keepPassage(selected: Triple<String, Int, String>) {
+        if (savingPassage) return
+        val commit = onKeepPassage
+        if (commit == null) {
+            onHighlightParagraph?.invoke(selected.first, selected.second, selected.third)
+            selectionConsumed()
+        } else {
+            savingPassage = true
+            passageFailure = false
+            commit(selected.first, selected.second, selected.third) { saved ->
+                savingPassage = false
+                if (pageSelection == selected) {
+                    if (saved) selectionConsumed() else passageFailure = true
+                }
+            }
+        }
+    }
     fun beginSelectionNote(inWorkspace: Boolean) {
         val selected = selectionNoteDraftKey ?: pageSelection ?: return
-        if (onNoteSelection == null) return
-        if (selectionNoteDraftKey != selected) selectionNoteText = ""
+        if (onNoteSelection == null && onCommitSelectionNote == null) return
+        if (selectionNoteDraftKey != selected) { selectionNoteText = ""; selectionNoteFailed = false }
         selectionNoteDraftKey = selected
         selectionNote = selected
         selectionNoteAnchor = pageSelectionBounds?.let { readerSelectionRect(it, pageViewport) }
@@ -643,9 +675,23 @@ fun ReaderScreen(
     }
     fun closeSelectionNote(cancel: Boolean = false) {
         selectionNote = null
-        if (cancel) { selectionNoteDraftKey = null; selectionNoteText = "" }
+        if (cancel) { selectionNoteDraftKey = null; selectionNoteText = ""; selectionNoteFailed = false }
         if (noteInWorkspace && showAnnotations) onToggleAnnotations()
         noteInWorkspace = false
+    }
+    fun saveSelectionNote(selected: Triple<String, Int, String>) {
+        if (savingSelectionNote || selectionNoteText.isBlank()) return
+        savingSelectionNote = true
+        selectionNoteFailed = false
+        val finish: (Boolean) -> Unit = { saved ->
+            savingSelectionNote = false
+            if (selectionNoteDraftKey == selected) {
+                if (saved) closeSelectionNote(true) else selectionNoteFailed = true
+            }
+        }
+        val note = selectionNoteText.trim()
+        if (onCommitSelectionNote != null) onCommitSelectionNote(selected.first, selected.second, selected.third, note, finish)
+        else { onNoteSelection?.invoke(selected.first, selected.second, selected.third, note); finish(true) }
     }
     val openToc: () -> Unit = {
         val opening = !showToc
@@ -741,9 +787,7 @@ fun ReaderScreen(
         com.folio.reader.ui.render.LocalOverlayAction provides { a ->
             if (a.startsWith("sel:")) {
                 when (a.removePrefix("sel:")) {
-                    "keep" -> pageSelection?.let { selected ->
-                        onHighlightParagraph?.invoke(selected.first, selected.second, selected.third); selectionConsumed()
-                    }
+                    "keep" -> pageSelection?.let { keepPassage(it) }
                     "note" -> beginSelectionNote(true)
                     "export" -> pageSelection?.let { selected ->
                         readingExperience.environment?.exportAnchor = pageSelectionBounds?.let { readerSelectionRect(it, pageViewport) }
@@ -800,7 +844,7 @@ fun ReaderScreen(
         // the composition, which is the only thing that stops Mirage's per-vsync clock — a
         // draw-time skip would leave a full-rate frame request alive behind an opaque page.
         com.folio.reader.ui.theme.FolioFieldOccluder()
-        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color(readerThemePreset.background))
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().folioPredictiveBackScale(backProgress).background(Color(readerThemePreset.background))
             .onGloballyPositioned { readerBounds = it.boundsInWindow() }) {
         val floatingWorkspace = LocalReaderWorkspaceOverlay.current != null
         val workspaceLayout = readerWorkspaceLayout(maxWidth, maxHeight, LocalDensity.current.fontScale)
@@ -811,7 +855,7 @@ fun ReaderScreen(
         // islands stop reading as shiny and book-edge-tinted. Scoped to the reader
         // subtree, so every other surface keeps its full material (Rule 19).
         androidx.compose.runtime.CompositionLocalProvider(
-            com.folio.reader.ui.theme.LocalFolioReaderCalmGlass provides !settings.editorialReading
+            com.folio.reader.ui.theme.LocalFolioReaderCalmGlass provides (!occludes || !settings.editorialReading)
         ) {
         // Main content - fills entire screen, overlays positioned absolutely
         if (currentChapter != null) {
@@ -900,7 +944,8 @@ fun ReaderScreen(
                 // width to derive its height from, and an exact-width fill would
                 // squash the trim on a wide window.
                 modifier = Modifier
-                    .align(Alignment.Center)
+                     .align(Alignment.Center)
+                    .testTag("reader-cover-landing")
                     .padding(horizontal = FolioTokens.gutter)
                     .widthIn(max = 280.dp)
                     .fillMaxWidth()
@@ -967,7 +1012,7 @@ fun ReaderScreen(
         // transition is skipped entirely rather than run at zero duration.
         // A native browser has its own frame timing. Paint desktop controls in
         // place so a cold browser frame cannot strand the toolbar mid-transition.
-        val chromeMotion = com.folio.reader.ui.theme.rememberMotionEnabled() && !occludes
+        val chromeMotion = morphMotion && !occludes
         val chromeSpec = androidx.compose.animation.core.tween<Float>(
             durationMillis = if (occludes) 100 else com.folio.reader.ui.theme.FolioTokens.motionStandard.toInt(),
             easing = androidx.compose.animation.core.FastOutSlowInEasing,
@@ -1028,13 +1073,13 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.TopCenter),
             enter = if (chromeMotion) {
                 androidx.compose.animation.fadeIn(chromeSpec) +
-                    (if (occludes) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.slideInVertically(chromeSlideSpec) { -it })
+                    (if (occludes) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.slideInVertically(chromeSlideSpec) { -it / 4 })
             } else {
                 androidx.compose.animation.EnterTransition.None
             },
             exit = if (chromeMotion) {
                 androidx.compose.animation.fadeOut(chromeSpec) +
-                    (if (occludes) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.slideOutVertically(chromeSlideSpec) { -it })
+                    (if (occludes) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.slideOutVertically(chromeSlideSpec) { -it / 4 })
             } else {
                 androidx.compose.animation.ExitTransition.None
             }
@@ -1074,13 +1119,13 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = if (chromeMotion) {
                 androidx.compose.animation.fadeIn(chromeSpec) +
-                    (if (occludes) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.slideInVertically(chromeSlideSpec) { it })
+                    (if (occludes) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.slideInVertically(chromeSlideSpec) { it / 4 })
             } else {
                 androidx.compose.animation.EnterTransition.None
             },
             exit = if (chromeMotion) {
                 androidx.compose.animation.fadeOut(chromeSpec) +
-                    (if (occludes) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.slideOutVertically(chromeSlideSpec) { it })
+                    (if (occludes) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.slideOutVertically(chromeSlideSpec) { it / 4 })
             } else {
                 androidx.compose.animation.ExitTransition.None
             }
@@ -1139,11 +1184,12 @@ fun ReaderScreen(
                     if (displayed != null) ReaderSelectionBar(displayed.third,
                         onHighlight = {
                             if (selectionVisible) {
-                                onHighlightParagraph?.invoke(displayed.first, displayed.second, displayed.third)
-                                selectionConsumed()
+                                keepPassage(displayed)
                             }
                         },
-                        onNote = onNoteSelection?.let { { if (selectionVisible) beginSelectionNote(workspaceLayout.docked) } },
+                         onNote = if (onNoteSelection != null || onCommitSelectionNote != null) {
+                             { if (selectionVisible) beginSelectionNote(workspaceLayout.docked) }
+                         } else null,
                         onEchoes = if (echoesEnabled) openEchoesAction else null,
                         onExport = { if (selectionVisible) { readingExperience.environment?.exportAnchor = anchor; readingExperience.exportSelection(displayed.first, displayed.second, displayed.third); selectionConsumed() } },
                         onListen = narration?.let { controller -> { if (selectionVisible) {
@@ -1157,7 +1203,7 @@ fun ReaderScreen(
                             }
                             selectionConsumed()
                         } } },
-                        onDismiss = selectionConsumed)
+                         onDismiss = selectionConsumed, saving = savingPassage, saveFailed = passageFailure)
                 }
             val preview = seekPreview
             if (preview != null) {
@@ -1179,12 +1225,10 @@ fun ReaderScreen(
             selectionNote?.takeIf { !noteInWorkspace }?.let { selected ->
                 NoteComposerDialog(passage = selected.third, noteContent = selectionNoteText,
                     onNoteChange = { selectionNoteText = it },
-                    onSave = {
-                        onNoteSelection?.invoke(selected.first, selected.second, selected.third, selectionNoteText.trim())
-                        selectionNote = null; selectionNoteDraftKey = null; selectionNoteText = ""; selectionConsumed()
-                    },
+                    onSave = { saveSelectionNote(selected) },
                     onDismiss = { selectionNote = null },
-                    onCancel = { closeSelectionNote(true) }, anchor = selectionNoteAnchor, autoFocus = true)
+                    onCancel = { closeSelectionNote(true) }, anchor = selectionNoteAnchor, autoFocus = true,
+                    saving = savingSelectionNote, saveFailed = selectionNoteFailed)
             }
         }
 
@@ -1193,7 +1237,31 @@ fun ReaderScreen(
         // Compose overlay).
         val editingSelection = selectionNote
         val readingModal = readingExperience.environment?.exports != null || readingExperience.environment?.journal != null ||
-            readingExperience.showReminder || readingExperience.returnCard != null || readingExperience.reflectionEditor
+            readingExperience.showReminder || (!inlineReadingReturn && readingExperience.returnCard != null) || readingExperience.reflectionEditor
+        val returnContext = readingExperience.returnCard
+        if (inlineReadingReturn && returnContext != null && contentPainted && !workspaceOpen && !readingModal && showControls &&
+            pageSelection == null && seekPreview == null && returnOrigin == null && !readingExperience.targetFinished && reflectionInvitation == null) {
+            ReaderChromeGroup(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 124.dp, start = 16.dp, end = 16.dp),
+                verticalInset = 0.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.TextButton(onClick = {
+                        keepOrigin()
+                        jumpToLocation(returnContext.position.spineIndex, returnContext.position.chapterId, returnContext.position.spotLocator())
+                        readingExperience.returnCard = null
+                    }) {
+                        Column(Modifier.widthIn(max = 240.dp)) {
+                            androidx.compose.material3.Text("Where I left off", style = FolioTheme.typography.labelMedium)
+                            val hint = returnContext.reminder.ifBlank { returnContext.chapter }
+                            if (hint.isNotBlank()) androidx.compose.material3.Text(hint, style = FolioTheme.typography.bodySmall,
+                                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    }
+                    androidx.compose.material3.IconButton(onClick = { readingExperience.returnCard = null }) {
+                        androidx.compose.material3.Icon(Icons.Filled.Close, "Dismiss reading reminder")
+                    }
+                }
+            }
+        }
         if (!workspaceOpen && !readingModal) com.folio.reader.experience.ReaderSoundAtmosphere(readingExperience, Modifier.matchParentSize())
         if (!workspaceOpen && !narratingHere) com.folio.reader.experience.ReaderPauseActions(readingExperience, reflectionInvitation, onBackPress,
             onDismissReflection, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = 100.dp))
@@ -1259,12 +1327,11 @@ fun ReaderScreen(
             noteEditor = if (noteInWorkspace && editingSelection != null) { {
                 val selected = editingSelection
                 ReaderNoteEditor(selected.third, selectionNoteText, { selectionNoteText = it },
-                    onSave = {
-                        onNoteSelection?.invoke(selected.first, selected.second, selected.third, selectionNoteText.trim())
-                        closeSelectionNote(true)
-                    }, onCancel = { closeSelectionNote(true) }, embedded = true, autoFocus = true,
-                    onRetain = { closeSelectionNote(false) })
+                    onSave = { saveSelectionNote(selected) }, onCancel = { closeSelectionNote(true) },
+                    embedded = true, autoFocus = true, onRetain = { closeSelectionNote(false) },
+                    saving = savingSelectionNote, saveFailed = selectionNoteFailed)
             } } else null,
+            onCommitHighlightNote = onCommitHighlightNote,
             contents = {
                 if (desktopChrome != null) {
                     TOCSidebar(tocEntries, currentChapterIndex, chapterFrac.toFloat(),
@@ -1301,6 +1368,7 @@ fun ReaderScreen(
 
     com.folio.reader.experience.ReaderCompanionHost(readingExperience, onBackPress,
         reflectionInvitation, onSaveReflection, onDismissReflection,
-        onOpenReturn = { context -> jumpToLocation(context.position.spineIndex, context.position.chapterId, context.position.spotLocator()) })
+        onOpenReturn = { context -> jumpToLocation(context.position.spineIndex, context.position.chapterId, context.position.spotLocator()) },
+        returnInDialog = !inlineReadingReturn)
     }
 }

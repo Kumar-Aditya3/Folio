@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -35,12 +34,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folio.reader.ui.components.FolioSectionHead
 import com.folio.reader.ui.components.folioSunken
-import com.folio.reader.ui.components.rememberEntryState
 import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
@@ -141,8 +138,7 @@ private const val WEEK_AREA_TOP_ALPHA = 0.42f
  * in agreement without measuring text. [valueCaptions], when supplied, ride
  * above their columns the same way.
  *
- * §13.5: the curve trims in once per window, left to right, drawn in the
- * canvas phase so nothing recomposes per frame.
+ * The whole curve is visible at once so every day is available to scrub immediately.
  */
 @Composable
 internal fun SmoothWeekCurve(
@@ -177,18 +173,13 @@ internal fun SmoothWeekCurve(
         // change the meaning or appearance of the weekly reading series.
         val accent = colors.progress
         val peakAccent = accent
-        // Keyed on the window's shape: live value updates must not replay the
-        // sweep mid-scroll.
-        val entry: State<Float> = rememberEntryState(values.size)
         val peakIndex = values.indices.maxByOrNull { values[it] } ?: -1
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(plotHeight)
                 .drawWithCache {
-                    // Built once per size/data change, not per animation frame: the monotone-cubic
-                    // solve, both paths and the gradient are all independent of the sweep progress,
-                    // which is read only in onDrawBehind below.
+                     // The monotone-cubic solve and both paths only depend on size and samples.
                     if (values.isEmpty()) return@drawWithCache onDrawBehind { }
                     val peak = (values.maxOrNull() ?: 0f).coerceAtLeast(1f)
                     val n = values.size
@@ -210,24 +201,17 @@ internal fun SmoothWeekCurve(
                         listOf(accent.copy(alpha = WEEK_AREA_TOP_ALPHA), Color.Transparent)
                     )
                     val strokePx = 2.dp.toPx()
-                    val dotRadius = 3.dp.toPx()
-                    onDrawBehind {
-                        val progress = entry.value
-                        clipRect(right = size.width * progress) {
-                            drawPath(area, brush = areaBrush)
-                            drawPath(curve, color = accent, style = Stroke(width = strokePx, cap = StrokeCap.Round))
-                        }
-                        // Rule 15 peak marker: the week's max day carries a dot in
-                        // accentStreak, appearing only once the sweep has reached it.
-                        selectedIndex?.let { index -> points.getOrNull(index)?.let { point ->
-                            if (progress >= 1f) {
-                                drawLine(colors.onSurface.copy(alpha = .14f), Offset(point.x, topPad),
-                                    Offset(point.x, baseline), strokeWidth = 1.dp.toPx())
-                                drawCircle(colors.surface, radius = 6.dp.toPx(), center = point)
-                                drawCircle(accent, radius = 3.5.dp.toPx(), center = point)
-                            }
-                        } }
-                        if (progress >= 1f && peakIndex >= 0 && values[peakIndex] > 0f) {
+                     val dotRadius = 3.dp.toPx()
+                     onDrawBehind {
+                         drawPath(area, brush = areaBrush)
+                         drawPath(curve, color = accent, style = Stroke(width = strokePx, cap = StrokeCap.Round))
+                         selectedIndex?.let { points.getOrNull(it) }?.let { point ->
+                             drawLine(colors.onSurface.copy(alpha = .14f), Offset(point.x, topPad),
+                                 Offset(point.x, baseline), strokeWidth = 1.dp.toPx())
+                             drawCircle(colors.surface, radius = 6.dp.toPx(), center = point)
+                             drawCircle(accent, radius = 3.5.dp.toPx(), center = point)
+                         }
+                         if (peakIndex >= 0 && values[peakIndex] > 0f) {
                             drawCircle(peakAccent, radius = dotRadius, center = points[peakIndex])
                         }
                     }

@@ -82,29 +82,16 @@ fun MangaLibraryRail(
     sourcesAvailable: Boolean,
     onOpenDownloads: () -> Unit,
     leading: (@Composable () -> Unit)?,
+    showUpdateNotice: Boolean = true,
+    verticalCategories: Boolean = false,
 ) {
     val categories by viewModel.categories.collectAsState()
     val selectedCategory by viewModel.selectedCategoryId.collectAsState()
     val query by viewModel.query.collectAsState()
     val searchScope by viewModel.searchScope.collectAsState()
-    val activeDownloads by viewModel.activeDownloadCount.collectAsState()
-    val updatingLibrary by viewModel.updating.collectAsState()
-    val newChapters by viewModel.lastNewChapters.collectAsState()
-    val updatedSeriesCount by viewModel.recentlyUpdated.collectAsState()
     var manageCollectionsOpen by remember { mutableStateOf(false) }
     var categoryToDelete by remember { mutableStateOf<MangaCategory?>(null) }
     val railScope = rememberCoroutineScope()
-
-    // The periodic library update is otherwise invisible; when it lands new
-    // chapters, show the count for a few seconds, then fold the strip away again.
-    var showNewChaptersNotice by remember { mutableStateOf(false) }
-    LaunchedEffect(newChapters, updatedSeriesCount) {
-        if (newChapters > 0) {
-            showNewChaptersNotice = true
-            delay(5000)
-            showNewChaptersNotice = false
-        }
-    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         // The masthead extends to make way: the search header grows downward from the bar
@@ -132,10 +119,6 @@ fun MangaLibraryRail(
                 sourcesAvailable = sourcesAvailable,
                 onSubmit = viewModel::submitSourceSearch,
                 onClose = { onSearchActiveChange(false) },
-                // The mode switch stays at the head of the row while searching: the
-                // old header replaced the whole rail, which took the selector with it
-                // and left search as the only way out.
-                leading = leading,
             )
         } else {
             FolioCategoryRail(
@@ -148,68 +131,14 @@ fun MangaLibraryRail(
                 onDeleteRequest = { id -> categoryToDelete = categories.firstOrNull { it.id == id } },
                 onEdit = { manageCollectionsOpen = true },
                 leading = leading,
-                trailing = {
-                    // Queue entry point for the whole manga side (it replaced the
-                    // overflow-menu item): a live count while anything is queued or
-                    // downloading, plain otherwise so storage settings stay reachable.
-                    FolioChip(
-                        selected = false,
-                        onClick = onOpenDownloads,
-                        label = if (activeDownloads > 0) "Downloads · $activeDownloads" else "Downloads",
-                    )
-                },
+                vertical = verticalCategories,
+                trailing = if (verticalCategories) null else ({ MangaDownloadsChip(viewModel, onOpenDownloads) }),
             )
-            Spacer(Modifier.height(4.dp))
+            if (!verticalCategories) Spacer(Modifier.height(4.dp))
         }
         }
 
-        if (!searchActive) {
-            val swapSpec = rememberMotionAnimation<Float>(MotionKey.MangaContentSwap)
-            AnimatedVisibility(
-                visible = updatingLibrary || showNewChaptersNotice,
-                enter = expandVertically() + fadeIn(swapSpec),
-                exit = fadeOut(swapSpec),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = FolioTokens.space3)
-                        .glassPanel(RoundedCornerShape(FolioTokens.radiusChip))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (updatingLibrary) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = FolioTheme.colors.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Checking for new chapters…",
-                            style = FolioTheme.typography.labelMedium,
-                            color = FolioTheme.colors.onSurfaceVariant,
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.LibraryAddCheck,
-                            contentDescription = null,
-                            tint = FolioTheme.colors.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        val chapterWord = if (newChapters == 1) "chapter" else "chapters"
-                        Text(
-                            if (updatedSeriesCount.size == 1) "$newChapters new $chapterWord"
-                            else "$newChapters new $chapterWord in ${updatedSeriesCount.size} series",
-                            style = FolioTheme.typography.labelMedium,
-                            color = FolioTheme.colors.onSurface,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-            }
-        }
+        if (!searchActive && showUpdateNotice) MangaLibraryUpdateNotice(viewModel)
     }
 
     if (manageCollectionsOpen) {
@@ -288,8 +217,8 @@ fun MangaLibraryRail(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    "Delete '${category.name}'? Manga belonging only to this category will be removed from your library. " +
-                        "Manga also in another category will stay there. Reading progress, notes, and downloaded pages will be kept.",
+                    "Delete '${category.name}'? Comics belonging only to this category will be removed from your library. " +
+                        "Comics also in another category will stay there. Reading progress, notes, and downloaded pages will be kept.",
                     style = FolioTheme.typography.bodyMedium,
                     color = FolioTheme.colors.onSurface,
                 )
@@ -329,6 +258,44 @@ fun MangaLibraryRail(
 }
 
 @Composable
+internal fun MangaDownloadsChip(viewModel: MangaLibraryViewModel, onClick: () -> Unit) {
+    val active by viewModel.activeDownloadCount.collectAsState()
+    FolioChip(selected = false, onClick = onClick, label = if (active > 0) "Downloads · $active" else "Downloads")
+}
+
+@Composable
+internal fun MangaLibraryUpdateNotice(viewModel: MangaLibraryViewModel) {
+    val updating by viewModel.updating.collectAsState()
+    val newChapters by viewModel.lastNewChapters.collectAsState()
+    val updatedSeries by viewModel.recentlyUpdated.collectAsState()
+    var showNotice by remember { mutableStateOf(false) }
+    LaunchedEffect(newChapters, updatedSeries) {
+        if (newChapters > 0) {
+            showNotice = true
+            delay(5000)
+            showNotice = false
+        }
+    }
+    val swapSpec = rememberMotionAnimation<Float>(MotionKey.MangaContentSwap)
+    AnimatedVisibility(visible = updating || showNotice, enter = expandVertically() + fadeIn(swapSpec), exit = fadeOut(swapSpec)) {
+        Row(Modifier.fillMaxWidth().padding(start = FolioTokens.space3, end = FolioTokens.space3, bottom = 4.dp)
+            .glassPanel(RoundedCornerShape(FolioTokens.radiusChip)).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (updating) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = FolioTheme.colors.onSurfaceVariant)
+                Text("Checking for new chapters…", style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+            } else {
+                Icon(Icons.Filled.LibraryAddCheck, null, Modifier.size(16.dp), tint = FolioTheme.colors.primary)
+                val chapterWord = if (newChapters == 1) "chapter" else "chapters"
+                Text(if (updatedSeries.size == 1) "$newChapters new $chapterWord"
+                    else "$newChapters new $chapterWord in ${updatedSeries.size} series",
+                    style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurface)
+            }
+        }
+    }
+}
+
+@Composable
 private fun MangaSearchHeader(
     scope: MangaSearchScope,
     onScopeChange: (MangaSearchScope) -> Unit,
@@ -337,20 +304,16 @@ private fun MangaSearchHeader(
     sourcesAvailable: Boolean,
     onSubmit: () -> Unit,
     onClose: () -> Unit,
-    leading: (@Composable () -> Unit)? = null,
 ) {
     val scopeOptions = if (sourcesAvailable) listOf("In library", "All sources") else listOf("In library")
     val scopeIndex = if (scope == MangaSearchScope.SOURCES && sourcesAvailable) 1 else 0
     com.folio.reader.ui.library.LibrarySearchRail(
-        switch = leading,
         query = query,
         onQueryChange = onQueryChange,
         placeholder = if (scope == MangaSearchScope.LIBRARY) "Search your library" else "Enter a title, then search",
         onClose = onClose,
         scopeOptions = scopeOptions,
         scopeSelected = scopeIndex,
-        // The library host supplies the category/filter description below this rail.
-        scopeSummary = null,
         onScopeSelect = { index ->
             onScopeChange(if (index == 1) MangaSearchScope.SOURCES else MangaSearchScope.LIBRARY)
         },

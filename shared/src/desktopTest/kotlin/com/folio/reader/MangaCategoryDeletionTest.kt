@@ -231,7 +231,7 @@ class MangaCategoryDeletionTest {
                     tap(action("Edit"))
                     tap(removeFantasy())
                     assertTrue(nodes().any { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any {
-                        it.text.contains("Manga belonging only to this category will be removed")
+                        it.text.contains("Comics belonging only to this category will be removed")
                     } })
                     assertTrue(runBlocking { requireNotNull(manga.get("confirmed")).inLibrary })
                     tap(action("Cancel"))

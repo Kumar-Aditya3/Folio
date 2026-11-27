@@ -137,7 +137,7 @@ internal fun ChartBar(
 internal fun MangaWeekChart(chaptersPerDay: List<Int>, labels: List<String>) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            FolioEyebrow("Manga — last 7 days")
+            FolioEyebrow("Comics — last 7 days")
         }
         Spacer(Modifier.height(FolioTokens.space2))
         SmoothWeekCurve(
@@ -189,7 +189,7 @@ internal fun ActivityHeatmap(
             ) {
                 FolioChip(selected = mode == HeatmapMode.ALL, onClick = { mode = HeatmapMode.ALL }, label = "All")
                 FolioChip(selected = mode == HeatmapMode.BOOKS, onClick = { mode = HeatmapMode.BOOKS }, label = "Books")
-                FolioChip(selected = mode == HeatmapMode.MANGA, onClick = { mode = HeatmapMode.MANGA }, label = "Manga")
+                FolioChip(selected = mode == HeatmapMode.MANGA, onClick = { mode = HeatmapMode.MANGA }, label = "Comics")
             }
 
             Spacer(Modifier.height(FolioTokens.space3))

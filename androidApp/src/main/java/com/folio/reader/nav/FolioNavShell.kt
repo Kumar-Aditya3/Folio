@@ -1,6 +1,5 @@
 package com.folio.reader.nav
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
@@ -8,14 +7,11 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -28,38 +24,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.folio.reader.ui.components.FolioTabReselect
-import com.folio.reader.ui.components.folioFieldBottom
-import com.folio.reader.ui.components.chromeFill
-import com.folio.reader.ui.components.folioVeil
+import com.folio.reader.ui.components.FolioContentMaterial
+import com.folio.reader.ui.components.glassBlurred
 import com.folio.reader.ui.theme.FolioHaptic
-import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
-import com.folio.reader.ui.theme.atmosphere
 import com.folio.reader.ui.theme.LocalFolioBarInset
 import com.folio.reader.ui.theme.LocalMotion
-import com.folio.reader.ui.theme.navCapsuleFill
 import com.folio.reader.ui.theme.rememberFolioHaptics
 import com.folio.reader.ui.theme.rememberMotionEnabled
 import com.folio.reader.narration.narrationSwipeToDismiss
 
 /**
- * Navigation as one floating glass ribbon with a moving bookmark crown.
+ * A floating navigation control, with selection carried by its inset and edge marker.
  *
  * Why this is the right call here:
  *  - the page's atmosphere runs around it, so the app reads as one continuous
  *    environment instead of content-plus-toolbar;
- *  - it is glass (`folioVeil`) — the same material as everything else that sits
- *    *over* content: sheets, bars, panels;
- *  - fixed, named targets surround a moving glass crown, so selection is legible
+ *  - navigation can sample the page even when the page itself is matte;
+ *  - fixed, named targets surround a moving inset, so selection is legible
  *    without moving the controls under the reader's hand.
  *
  * The capsule is anchored over the destination rather than occupying a layout
@@ -107,15 +95,15 @@ fun FolioNavShell(
     fun isTabSurface(route: String) = route in tabRoutes || route.startsWith("settings/")
     var suppressBlur by remember { mutableStateOf(false) }
     var previousRoute by remember { mutableStateOf(currentRoute) }
-    LaunchedEffect(currentRoute) {
+    val navigationBackdrop = showBottomBar && glassBlurred()
+    LaunchedEffect(currentRoute, navigationBackdrop) {
         val from = previousRoute
         previousRoute = currentRoute
-        if (from == currentRoute || (isTabSurface(from) && isTabSurface(currentRoute))) {
-            return@LaunchedEffect
+        suppressBlur = navigationBackdrop && from != currentRoute && !(isTabSurface(from) && isTabSurface(currentRoute))
+        if (suppressBlur) {
+            kotlinx.coroutines.delay(120)
+            suppressBlur = false
         }
-        suppressBlur = true
-        kotlinx.coroutines.delay(120)
-        suppressBlur = false
     }
 
     // The room is last-writer-wins by design and a screen's declaration deliberately
@@ -155,7 +143,8 @@ fun FolioNavShell(
                 if (showNarration) narrationHeight else 0.dp,
         ) {
             Box(modifier = Modifier.fillMaxSize().padding(start = if (rail) railWidth else 0.dp)) {
-                content()
+                val opticalPage = currentRoute == FolioRoutes.MANGA_READER || currentRoute == FolioRoutes.DOCUMENT_READER
+                FolioContentMaterial(keepNavigationBackdrop = showBottomBar || opticalPage, content = content)
             }
         }
 
@@ -164,7 +153,7 @@ fun FolioNavShell(
                 .padding(start = if (rail) railWidth else 0.dp)
                 .padding(bottom = if (bottomBarVisible) contentBottomInset else systemBottomInset + 8.dp)
                 .narrationSwipeToDismiss(narrationState?.bookId, narration::stop),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp), blurEnabled = false) {
                 com.folio.reader.narration.NarrationTransport(narration, {
                     narrationState?.bookId?.let { id -> navController.navigate(FolioDestination.reader(id,
                         spine = narrationState.position?.spineIndex, locator = narrationState.position?.contentLocator)) { launchSingleTop = true } }
@@ -184,77 +173,10 @@ fun FolioNavShell(
                 .heightIn(max = maxHeight - 24.dp), suppressBlur)
         }
         if (bottomBarVisible) {
-            // §16 glass tier: when the capsule is actually blurring the page
-            // beneath it, its fill steps down from the designed 0.9 to ~0.60 —
-            // blur is what fixes the text bleed-through the 0.9 was calibrated
-            // against, so the page can finally show through the material and the
-            // capsule reads as liquid glass instead of the same pill with better
-            // anti-aliasing. No blur (pref off, low RAM, no backdrop): the
-            // designed alpha, unchanged.
-            //
-            // On a destination change the new screen's hazeSource registers a
-            // frame after the old one's backdrop layer is dropped, and the effect
-            // samples the stale layer in that gap — the strip behind the capsule
-            // showed the previous screen ("renders a bit later than the rest").
-            //
-            // Both the *fill* and the *blur layer* have to stand down for that
-            // window, which is why this drives `glass.blurEnabled` on the veil
-            // rather than only the alpha below. Previously it only lowered the
-            // alpha while `folioVeil` independently recomputed
-            // `caps.blur && backdrop != null` (still true) and kept blurring the
-            // old screen underneath the opaque fill — the fill arrived on time but
-            // the material behind it was a frame stale, which is exactly the
-            // "background renders later" the reader sees.
-            //
-            // Only routes need this. A shelf swap inside one screen dissolves *in*
-            // the registered source rather than swapping the node that owns it, so
-            // there is never a stale layer to sample — and holding the blur off for
-            // a mode switch would only add a capsule that goes opaque and clears.
-            //
-            // **Keep this window short.** It is the stale-backdrop gap, not the
-            // transition: the material only has to be off while the *old* layer is
-            // still registered. Widening it to cover the whole cross-fade (tried,
-            // to save the backdrop recording's ~5ms a frame) makes the reader watch
-            // the masthead and the capsule lose their glass and then regain it,
-            // because at these fills the blur is what makes them read as material
-            // rather than as a transparent strip. The frames are not worth it.
-            // Tab↔tab keeps ONE stable backdrop — MainActivity provides the
-            // registry once for all four tabs — so there is never a stale layer
-            // to hide when the reader taps between Home/Library/…/More. Firing
-            // the window there only snapped the capsule from blurred 0.60 glass
-            // to a solid 0.90 pill and back for 120ms: the flash. The window is
-            // for *pushes* (detail, reader) whose new hazeSource registers a
-            // frame late; those are the non-tab-surface routes. Tab↔tab is handled
-            // on the page side instead (see `tabSwapSuppress` hoisted above): the
-            // capsule keeps its backdrop through a tab swap, only the mastheads drop it.
-            // The chrome's fill alpha, read through the chrome seam rather than through the
-            // capsule's own accessor. Byte-for-byte the same number — `chromeFill` *is* a
-            // `navCapsuleFill` call — but it is now the same call the masthead makes, so the
-            // two ends of the window cannot be given different alphas by anyone editing one
-            // end. See FolioChromeMaterial.
             val selectedIndex = folioNavBarItems.indexOfFirst { item ->
                 currentRoute == item.route ||
                     (item.route == FolioRoutes.MORE && currentRoute.startsWith("settings/"))
             }
-            val atmos = FolioTheme.atmosphere
-            // A soft dissolve under the capsule, in the page's own field colour: content
-            // scrolling out at the bottom fades instead of being cut off by the glass.
-            // It is the same idea as the masthead gaining glass on scroll, at the other
-            // end of the page — and it now asks the field model for its lower endpoint
-            // rather than holding the palette's, so the page thickens toward the colour
-            // the ground plane actually has. A light dissolve keeps the ribbon floating.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(contentBottomInset)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            1f to folioFieldBottom(atmos).copy(alpha = 0.42f),
-                        )
-                    )
-            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

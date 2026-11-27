@@ -63,11 +63,11 @@ fun SettingsMangaScreen(navModel: FolioNavModelImpl, onBack: () -> Unit) {
 
     val interval = navModel.globalSettings.mangaUpdateIntervalHours
 
-    SettingsCategoryScaffold(title = "Manga updates", onBack = onBack) {
+    SettingsCategoryScaffold(title = "Comic updates", onBack = onBack) {
         Column {
             Text(
                 "Check your library's sources for new chapters in the background. " +
-                    "One summary notification per run — never one per manga.",
+                    "New chapters are grouped into one summary, even across multiple series.",
                 style = FolioTheme.typography.bodySmall,
                 color = FolioTheme.colors.onSurfaceVariant
             )

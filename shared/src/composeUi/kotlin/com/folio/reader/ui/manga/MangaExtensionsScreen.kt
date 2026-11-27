@@ -288,7 +288,7 @@ fun ExtensionsScreen(
                         if (repos.isEmpty()) Text("Add a repository to see extensions available to install.",
                             style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = FolioTokens.space2))
-                        FolioHubRow(Icons.Filled.Add, "Add repository", "Add a catalog of manga sources", FolioTheme.colors.tertiary,
+                        FolioHubRow(Icons.Filled.Add, "Add repository", "Add a catalog of comic sources", FolioTheme.colors.tertiary,
                             last = true, onClick = { showAddRepo = true })
                     }
                 } else Text("Extensions run on Android. Read imported CBZ, ZIP or image folders on this device.",

@@ -13,8 +13,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
@@ -105,7 +107,7 @@ import com.folio.reader.ui.theme.rememberFolioHaptics
  *
  * Sorting, filtering, selection and the overflow menu are untouched.
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun BookGrid(
     books: List<Book>,
@@ -117,6 +119,7 @@ fun BookGrid(
     finishEstimates: Map<String, String> = emptyMap(),
     preserveFeaturedDuringSelection: Boolean = false,
     coverSize: Float = DEFAULT_COVER_SIZE,
+    gridScroll: LazyGridState = rememberLazyGridState(),
 ) {
     // The feature slot goes to the first in-progress book in the current (already
     // sorted and filtered) list, so it always reflects the user's own ordering.
@@ -128,7 +131,6 @@ fun BookGrid(
         if (showFeature) books.filter { it.id != featured!!.id } else books
     }
     // Re-tap on the Library nav item scrolls the shelf back to its top.
-    val gridScroll = rememberLazyGridState()
     LaunchedEffect(gridScroll) {
         FolioTabReselect.events.collect { (route, _) ->
             if (route == "library" &&
@@ -146,14 +148,15 @@ fun BookGrid(
     // (desktop), so scrolling is unaffected there.
     val tabMorphActive = LocalTabMorphActive.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val columns = shelfColumnCount(maxWidth.value - FolioTokens.gutter.value * 2, coverSize,
-        FolioTokens.space3.value, LocalDensity.current.fontScale)
+    val columns = bookShelfColumns(maxWidth, coverSize)
+    val placement = rememberCategoryReflow()
+    val sidebarLayout = LocalLibraryCategoryReveal.current != null
     LazyVerticalGrid(
         state = gridScroll,
         userScrollEnabled = !tabMorphActive,
         columns = GridCells.Fixed(columns),
         contentPadding = PaddingValues(
-            start = FolioTokens.gutter,
+            start = libraryBodyStartGutter(FolioTokens.gutter),
             end = FolioTokens.gutter,
             top = FolioTokens.space3 + LocalFolioTopInset.current,
             bottom = FolioTokens.spaceMovement + LocalFolioBarInset.current,
@@ -162,11 +165,11 @@ fun BookGrid(
         horizontalArrangement = Arrangement.spacedBy(FolioTokens.space3)
     ) {
         item(key = "shelf-heading", span = { GridItemSpan(maxLineSpan) }) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                FolioEyebrow("On the shelf", accent = FolioTheme.colors.accentDiscovery)
-                Text("${books.size} titles", style = FolioTheme.typography.labelMedium,
-                    color = FolioTheme.colors.onSurfaceVariant)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FolioEyebrow("On the shelf", Modifier.align(Alignment.CenterVertically), accent = FolioTheme.colors.accentDiscovery)
+                Text("${books.size} titles", Modifier.align(Alignment.CenterVertically), style = FolioTheme.typography.labelMedium,
+                    color = FolioTheme.colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (showFeature) {
@@ -198,7 +201,8 @@ fun BookGrid(
         items(rest, key = { it.id }) { book ->
             BookCard(
                 book = book,
-                modifier = Modifier.animateItem(),
+                modifier = if (!sidebarLayout) Modifier.animateItem() else if (placement != null)
+                    Modifier.animateItem(null, placement, null) else Modifier,
                 isSelected = book.id in selectedBooks,
                 isSelectionMode = isSelectionMode,
                 onClick = { onBookClick(book) },

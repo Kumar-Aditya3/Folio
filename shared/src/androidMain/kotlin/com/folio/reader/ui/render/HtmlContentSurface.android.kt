@@ -20,12 +20,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import com.folio.reader.ui.theme.FolioTheme
-import com.folio.reader.ui.theme.LocalFolioDaylight
-import com.folio.reader.ui.theme.atmosphere
-import com.folio.reader.ui.theme.folioSheenGain
+import com.folio.reader.ui.components.EmptyState
+import com.folio.reader.ui.theme.LocalMotion
+import com.folio.reader.ui.theme.rememberMotionEnabled
 import com.folio.reader.model.Highlight
 import com.folio.reader.model.ReadingPosition
 import com.folio.reader.settings.ReaderSettings
@@ -33,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -55,6 +62,8 @@ private val HEAD_CLOSE = Regex("(?i)</head>")
 // href the shared link handler matches against the chapter list.
 private const val FOLIO_BASE = "file:///folio/"
 private val RE_FOLIO_LOAD = Regex("""[?&]folio-load=\d+""")
+private fun folioLoadToken(url: String?): Int? =
+    url?.substringAfter("folio-load=", "")?.substringBefore('&')?.substringBefore('#')?.toIntOrNull()
 
 // Reader WebView diagnostics. The onReceivedTitle/onConsoleMessage callbacks fire on essentially
 // every scroll frame, so their logging + string work must not run in shipped builds. The shared
@@ -117,8 +126,10 @@ actual fun HtmlContentSurface(
     val latestSelection by rememberUpdatedState(onSelectionChanged)
     val latestSelectionBounds by rememberUpdatedState(onSelectionBounds)
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    val inkMotion = com.folio.reader.ui.theme.LocalMotion.current
-    val inkMotionJs = HighlightPaint.motionJs(if (inkMotion.reduced) 0L else inkMotion[com.folio.reader.ui.theme.MotionKey.HighlightInkSettle].durationMs)
+    val inkMotion = LocalMotion.current
+    val reducedMotion = !rememberMotionEnabled() || inkMotion.reduced
+    val inkMotionJs = HighlightPaint.motionJs(if (reducedMotion) 0L else inkMotion[com.folio.reader.ui.theme.MotionKey.HighlightInkSettle].durationMs)
+    val latestReducedMotion by rememberUpdatedState(reducedMotion)
     // Sections on screen, including DOM extensions: the `sections` param is the
     // document as loaded (extensions never rebuild it), so the live list grows
     // and trims here as window ops apply. One state object for the whole
@@ -132,6 +143,7 @@ actual fun HtmlContentSurface(
     } else {
         sections.firstOrNull()?.href ?: ""
     }
+    val expectedLoadKey by rememberUpdatedState(loadKey)
     // Paragraph seeks have to wait for the chapter they were requested for: running
     // one against the page still on screen would move the previous chapter.
     val pageState = remember { PageLoadState() }
@@ -154,7 +166,14 @@ actual fun HtmlContentSurface(
     var lastTargetNonce by remember(loadKey) { mutableStateOf(Long.MIN_VALUE) }
     // True once THIS load key's document has committed and its engine JS has run — the point
     // at which a seek can reach the page it was requested for (see the target-seek effect).
-    var docCommitted by remember(loadKey) { mutableStateOf(false) }
+    var committedRequest by remember { mutableStateOf<Any?>(null) }
+    val documentKey = settings.copy(
+        themeId = "", customTheme = null,
+        fontFamily = "", fontSize = 0f, fontWeight = 0,
+        lineHeight = 0f, letterSpacing = 0f, paragraphSpacing = 0f,
+    )
+    val documentRequest = remember(sections, windowed, documentKey) { Any() }
+    val docCommitted = committedRequest === documentRequest
     // A window append/prepend adds a section to the live DOM without rebuilding the document,
     // so a held seek needs this tick to know its chapter has just arrived.
     var windowOpTick by remember { mutableStateOf(0) }
@@ -216,7 +235,7 @@ actual fun HtmlContentSurface(
     }
     // Adding or removing a highlight re-runs the painter on the page that is
     // already up — reloading the chapter here would flash the whole screen.
-    LaunchedEffect(highlights, settings.themeId, settings.customTheme, webViewRef, pageReadyTick) {
+    LaunchedEffect(highlights, settings.themeId, settings.customTheme, webViewRef, pageReadyTick, inkMotionJs) {
         val wv = webViewRef ?: return@LaunchedEffect
         val theme = settings.customTheme
             ?: com.folio.reader.settings.Theme.getPreset(settings.themeId)
@@ -233,70 +252,31 @@ actual fun HtmlContentSurface(
     // last *reported* progress fraction, which both lags the finger and means
     // something else after a reflow — the "changing fonts jumps page position"
     // report). Geometry (margins/text width/layout mode) still reloads.
-    val documentKey = settings.copy(
-        themeId = "", customTheme = null,
-        fontFamily = "", fontSize = 0f, fontWeight = 0,
-        lineHeight = 0f, letterSpacing = 0f, paragraphSpacing = 0f,
-    )
-    // §18: the reading field's own light. Resolved here rather than in the builder
-    // below because the room's daylight and the atmosphere are composition values and
-    // the document build runs on a worker that can read neither.
-    //
-    // Deliberately NOT a key of the restyle effect: daylight ticks every minute, and a
-    // restyle re-columnises the chapter (`measure()` reads scrollWidth) and re-runs the
-    // page-anchor save/restore — so a per-minute light would move the reader off the
-    // page he is on. The light therefore refreshes with a chapter load or a theme
-    // change, both of which restyle anyway. Mid-session drift over ~2° of sun is not
-    // visible; a jumped page is.
-    val roomDaylight = LocalFolioDaylight.current
-    val roomAtmosphere = FolioTheme.atmosphere
-    // The metallic-sheen knob, so the reading page's own corner glow dims with every
-    // other catch in the app. Part of the remember key, so moving the slider restyles
-    // the page light with everything else.
-    val roomSheen = folioSheenGain()
-    val pageLight = remember(
-        roomDaylight, roomAtmosphere, roomSheen, settings.themeId, settings.customTheme,
-    ) {
-        val paper = settings.customTheme
-            ?: com.folio.reader.settings.Theme.getPreset(settings.themeId)
-        pageLightImage(roomDaylight, roomAtmosphere, paper.background, paper.primaryText, roomSheen)
-    }
     // Building the document is regex plus concatenation over the whole window — 119 ms measured for a
     // book of 200 KB chapters on a desktop CPU, and several times that on a phone. In remember{} that
     // work ran inside the composition a Contents jump is supposed to feel instant, freezing the frame
     // before the WebView had even been handed the HTML. It is produced on a worker now, and the load
     // below refuses to issue until a document exists — so building is a hold, the same hold the
     // resource pass already imposes, never a blank page.
-    val content by produceState(initialValue = "", sections, windowed, documentKey) {
-        // The previous document belongs to the previous keys, and it must not be loadable under a new
-        // load token: blank it while the next one is built. The WebView keeps showing what it already
-        // loaded, so this is not a blank frame — it is the same hold the resource pass already does.
-        value = ""
-        value = withContext(Dispatchers.Default) {
+    val builtContent by produceState<Pair<Any, String>?>(initialValue = null, documentRequest) {
+        // The WebView keeps showing the last page while the next one is assembled.
+        value = documentRequest to withContext(Dispatchers.Default) {
             if (windowed) {
                 injectReaderCss(
                     ReaderWindowAssembler.assemble(
                         sections.map { it.copy(html = canonicalSection(it)) }, shadow = false
                     ),
                     settings,
-                    lightImage = pageLight,
                 )
             } else {
                 // Paged attribute refs already resolve through the chapter's own base URL, so only
                 // the CSS ones — which do not — are made absolute here.
                 val only = sections.firstOrNull()
-                injectReaderCss(
-                    if (only == null) "" else rewriteCssUrls(only.html, only.href), settings,
-                    // A single non-windowed reflowable doc (DOCX/HTML) hides its body
-                    // until first paint so the raw markup does not paint in a fallback
-                    // font and then reflow — see [readerStyleSheet]. EPUB is always
-                    // windowed here, so this reveal gate never touches it.
-                    revealGate = true,
-                    lightImage = pageLight,
-                )
+                injectReaderCss(if (only == null) "" else rewriteCssUrls(only.html, only.href), settings)
             }
         }
     }
+    val content = builtContent?.takeIf { it.first === documentRequest }?.second.orEmpty()
     // Live stylesheet swap: a theme or typography change rewrites the baked
     // <style> element's text in place through the engine's anchored restyle —
     // the same words stay under the reader's eye across the reflow. Also fires
@@ -311,7 +291,7 @@ actual fun HtmlContentSurface(
         // value within the window actually restyles; a real load re-keys via `content`
         // and eats just this short delay once.
         kotlinx.coroutines.delay(110)
-        val css = readerStyleSheet(settings, lightImage = pageLight)
+        val css = readerStyleSheet(settings)
         val shadowCss = ReaderCss.shadowStyleSheet(settings)
         // The top document is written first, always. In paged mode `__folioRestyle` is
         // a proxy onto the iframe's document, so the parent's own <style> has kept its
@@ -402,9 +382,15 @@ actual fun HtmlContentSurface(
     // every chapter links is resolved once instead of once per chapter.
     LaunchedEffect(loadKey, sections, onResolveResource) {
         resourcesReady = false
-        val visited = ConcurrentHashMap.newKeySet<String>()
-        coroutineScope {
-            sections.map { async { resolveSectionSources(it, visited) } }.awaitAll()
+        try {
+            val visited = ConcurrentHashMap.newKeySet<String>()
+            coroutineScope {
+                sections.map { async { resolveSectionSources(it, visited) } }.awaitAll()
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A missing or malformed resource must not prevent readable text.
         }
         resourcesReady = true
     }
@@ -474,6 +460,13 @@ actual fun HtmlContentSurface(
     // engine, i.e. a solid blank page.
     var loadNonce by remember { mutableStateOf(0) }
     var pendingJs by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var issuedLoadKey by remember { mutableStateOf<String?>(null) }
+    var issuedDocumentRequest by remember { mutableStateOf<Any?>(null) }
+    val latestDocumentRequest by rememberUpdatedState(documentRequest)
+    var visualRequest by remember { mutableStateOf(0) }
+    var presentedLoad by remember { mutableStateOf(0) }
+    var presentedKey by remember { mutableStateOf<String?>(null) }
+    var failedLoad by remember { mutableStateOf<Int?>(null) }
     // Page bridging must post to main thread — @JavascriptInterface and title
     // callbacks arrive on WebView background threads.
     val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
@@ -486,6 +479,35 @@ actual fun HtmlContentSurface(
     val latestStart by rememberUpdatedState(onChapterStart)
     val latestLink by rememberUpdatedState(onLinkClick)
     val latestAnchorChapterId by rememberUpdatedState(anchorChapterId)
+    fun isCurrentLoad(view: WebView, token: Int): Boolean =
+        token == loadNonce && issuedLoadKey == expectedLoadKey && issuedDocumentRequest === latestDocumentRequest &&
+            webViewRef === view && failedLoad != token
+
+    fun installReaderEngine(view: WebView, token: Int) {
+        if (!isCurrentLoad(view, token)) return
+        val script = pendingJs?.takeIf { it.first == token }?.second ?: return
+        pendingJs = null
+        view.evaluateJavascript(script) {
+            if (isCurrentLoad(view, token)) {
+                committedRequest = latestDocumentRequest
+                pageReadyTick++
+                pageState.markReady(view)
+                view.evaluateJavascript("window.__folioSetReducedMotion&&window.__folioSetReducedMotion($latestReducedMotion);", null)
+            }
+        }
+    }
+
+    LaunchedEffect(webViewRef, reducedMotion) {
+        webViewRef?.evaluateJavascript("window.__folioSetReducedMotion&&window.__folioSetReducedMotion($reducedMotion);", null)
+    }
+    // The visible WebView may stop running RAFs when the activity is backgrounded.
+    // Count this deadline only while it can present, and never expose a stale page.
+    LaunchedEffect(documentRequest, issuedDocumentRequest, loadNonce, narrationWindowVisible, presentedLoad) {
+        val token = loadNonce
+        if (!narrationWindowVisible || token == 0 || issuedDocumentRequest !== documentRequest || presentedLoad == token) return@LaunchedEffect
+        delay(4500)
+        if (token == loadNonce && issuedLoadKey == expectedLoadKey && presentedLoad != token) failedLoad = token
+    }
     // Selection events name a spine; resolve the chapter through the live window.
     fun chapterIdForSpine(spine: Int): String =
         liveSectionsState.value.firstOrNull { it.spineIndex == spine }?.chapterId
@@ -505,43 +527,22 @@ actual fun HtmlContentSurface(
                 val href = if (raw.startsWith(FOLIO_BASE))
                     raw.removePrefix(FOLIO_BASE).replace(RE_FOLIO_LOAD, "")
                 else raw
-                onLinkClick?.invoke(href)
+                latestLink?.invoke(href)
                 return true
             }
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 view.getSettings().javaScriptEnabled = true
-                pageState.loadStarted()
+                if (folioLoadToken(url) == loadNonce) pageState.loadStarted()
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
-                // Inject the bridge JS only into the document it was queued for:
-                // the base URL carries the load token (folio-load=N) assigned when
-                // this load was issued. A mismatched finish belongs to an outgoing
-                // document; its JS stays pending for the real finish or the fallback.
-                val finishedToken = url?.substringAfter("folio-load=", "")?.toIntOrNull()
-                val pj = pendingJs
-                if (READER_DEBUG_LOG) android.util.Log.i("FolioLoad", "finished token=$finishedToken pending=${pj?.first} consumed=${pj != null && finishedToken == pj.first}")
-                if (pj != null && finishedToken == pj.first) {
-                    pendingJs = null
-                    view.evaluateJavascript(pj.second, null)
-                }
-                pageState.markReady(view)
-                // The document has committed and the engine JS has run: this is the
-                // first frame the reader's text actually paints. Tell Compose so the
-                // morph cover plate can dissolve on real paint instead of on the
-                // HTML *string* being ready (which left a blank-paper flash). Posted
-                // to the main thread since onPageFinished can arrive off it.
-                //
-                // A non-windowed reflowable document in continuous mode DEFERS this
-                // signal: onPageFinished fires before the web fonts have swapped in, so
-                // dissolving here would reveal a fallback-font frame that then reflows
-                // (the residual "docs still flicker"). Its ContinuousEngine bootstrap
-                // re-emits the signal as `folio-painted` once document.fonts.ready has
-                // settled, so the cover instead dissolves onto stable text. Windowed
-                // EPUB and paged documents (MulticolEngine reveal) still signal here.
-                val deferPaint = !windowed && !pagedModeState.value
-                mainHandler.post { docCommitted = true; pageReadyTick++; if (!deferPaint) latestContentReady() }
+                folioLoadToken(url)?.let { installReaderEngine(view, it) }
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                val token = folioLoadToken(request.url.toString()) ?: return
+                if (request.isForMainFrame && isCurrentLoad(view, token) && presentedLoad != token) failedLoad = token
             }
         }
     }
@@ -554,6 +555,25 @@ actual fun HtmlContentSurface(
     val progressBridge = remember {
         object {
             @JavascriptInterface
+            fun presented(token: Int) {
+                mainHandler.post {
+                    val view = webViewRef ?: return@post
+                    if (!isCurrentLoad(view, token) || visualRequest == token) return@post
+                    visualRequest = token
+                    // onPageFinished and JS completion are not compositor guarantees. Only
+                    // release the cover after the frame containing the engine's reveal is drawable.
+                    view.postVisualStateCallback(token.toLong(), object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                            if (!isCurrentLoad(view, token)) return
+                            presentedLoad = token
+                            presentedKey = expectedLoadKey
+                            latestContentReady()
+                        }
+                    })
+                }
+            }
+
+            @JavascriptInterface
             fun report(fraction: Float, current: Int, total: Int) {
                 mainHandler.post {
                     latestProgress(fraction.coerceIn(0f, 1f))
@@ -562,10 +582,7 @@ actual fun HtmlContentSurface(
             }
         }
     }
-    // `docCommitted` is scoped to the load key, so the remembered chrome client cannot
-    // read it directly: that would capture the first load's MutableState and go stale on
-    // the next chapter. Same reason as the bridge above — read it through
-    // rememberUpdatedState.
+    // Read the current request's committed state even from the originally installed client.
     val docCommittedNow by rememberUpdatedState(docCommitted)
     // Both layout modes talk through document.title: the paged engine always did,
     // and the continuous bridge joined it when chapter windows arrived, so one
@@ -607,9 +624,7 @@ actual fun HtmlContentSurface(
                         // Suppressing them costs nothing. The first report the new document
                         // emits after committing is its seeded position, which the host
                         // already holds, and a plain open never needed it to establish
-                        // anything. Every load path sets `docCommitted` — onPageFinished, the
-                        // engine's `folio-painted`, and both fallback-inject outcomes — so
-                        // this cannot latch progress off.
+                         // anything. Both engine-install paths set `docCommitted`.
                         if (!docCommittedNow) return
                         val parts = t.split(':')
                         if (parts.size < 5) return
@@ -637,12 +652,6 @@ actual fun HtmlContentSurface(
                     }
 
                     t.startsWith("folio-tap:") -> mainHandler.post { currentTapHandler.value() }
-
-                    // Deferred first-paint for a non-windowed reflowable document:
-                    // ContinuousEngine emits this once document.fonts.ready has settled
-                    // (see its SIGNAL_PAINT block and onPageFinished's deferPaint), so the
-                    // host cover dissolves onto stable, non-reflowing text.
-                    t.startsWith("folio-painted:") -> mainHandler.post { docCommitted = true; pageReadyTick++; latestContentReady() }
 
                     t.startsWith("folio-edge:end:") -> mainHandler.post { latestEnd() }
 
@@ -705,6 +714,14 @@ actual fun HtmlContentSurface(
             }
         }
     }
+    if (failedLoad == loadNonce && issuedDocumentRequest === documentRequest) {
+        LaunchedEffect(loadNonce) { latestContentReady() }
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            EmptyState(Icons.Filled.Warning, "Couldn't display this page", "Try opening the page again.",
+                action = { Button(onClick = { failedLoad = null }) { Text("Retry") } })
+        }
+        return
+    }
     AndroidView<ReaderWebView>(
         modifier = modifier,
         factory = { context ->
@@ -760,6 +777,7 @@ actual fun HtmlContentSurface(
         },
         onRelease = { webView ->
             // Compose has already detached the view; release the engine underneath.
+            if (webViewRef === webView) webViewRef = null
             runCatching { webView.destroy() }
         },
         update = { webView ->
@@ -767,7 +785,7 @@ actual fun HtmlContentSurface(
             val contentKey = "$loadKey:${content.hashCode()}"
             // `content` is produced on a worker, so its first value for a new load is the empty
             // initial: loading that would paint a blank document over the reader.
-            if (resourcesReady && content.isNotEmpty() && webView.tag != contentKey) {
+            if (resourcesReady && content.isNotEmpty() && (webView.tag != contentKey || issuedDocumentRequest !== documentRequest)) {
                 webView.tag = contentKey
                 val displayFile = com.folio.reader.ui.theme.FontTheme.byId(settings.fontThemeId).displayFile
                 val displayUrl = "file://${webView.context.filesDir.absolutePath}/fonts/$displayFile"
@@ -801,6 +819,7 @@ actual fun HtmlContentSurface(
                 // an image and the page count is stable once art arrives.
                 val dimsJson = buildDimsJson(imageDims)
                 val stampJs = if (dimsJson.length > 2) ImageReserve.stampJs(dimsJson) else ""
+                val token = loadNonce + 1
                 val js = if (pagedCols > 0) {
                     // Paged: chapter rendered inside its own iframe with CSS
                     // multi-column (MulticolEngine) so the browser breaks pages
@@ -815,7 +834,10 @@ actual fun HtmlContentSurface(
                         settings.margins.left,
                         settings.margins.right,
                         PageEngine.measurePx(settings.textWidth),
-                        diag = READER_DEBUG_LOG
+                        diag = READER_DEBUG_LOG,
+                        reducedMotion = reducedMotion,
+                        animateChapterEntry = presentedKey != null && presentedKey != loadKey,
+                        paintToken = token,
                     ) + ImageReserve.stampJs(dimsJson) + HighlightPaint.js(highlights, theme)
                     MulticolEngine.bootstrapJs(inner)
                 } else {
@@ -826,16 +848,14 @@ actual fun HtmlContentSurface(
                         ContinuousEngine.js(
                             seedSpine, fraction.toFloat(), desktopEvents = false, diag = READER_DEBUG_LOG,
                             shadow = false, shadowCss = ReaderCss.shadowStyleSheet(settings),
-                            // A non-windowed reflowable document (DOCX/HTML) defers its
-                            // first-paint signal to document.fonts.ready (emitted as the
-                            // `folio-painted` title) so the host cover holds through the
-                            // web-font swap; windowed EPUB keeps paint-on-page-finished.
-                            signalPaint = !windowed,
+                            paintToken = token,
                         ) +
                         HighlightPaint.js(highlights, theme)
                 }
-                val token = loadNonce + 1
                 loadNonce = token
+                issuedLoadKey = loadKey
+                issuedDocumentRequest = documentRequest
+                committedRequest = null
                 pendingJs = token to js
                 pageState.loading(loadKey)
                 val baseUrl = if (windowed) {
@@ -855,27 +875,12 @@ actual fun HtmlContentSurface(
                 fun tryInject(attempt: Int) {
                     val pj = pendingJs
                     if (pj == null || pj.first != token || webView.tag != contentKey) return
-                    val committed = webView.url?.substringAfter("folio-load=", "")?.toIntOrNull()
+                    val committed = folioLoadToken(webView.url)
                     if (committed == token) {
                         if (READER_DEBUG_LOG) android.util.Log.i("FolioLoad", "fallback inject token=$token")
-                        pendingJs = null
-                        webView.evaluateJavascript(pj.second, null)
-                        pageState.markReady(webView)
-                        // Same first-paint signal as onPageFinished, for the WebView
-                        // whose onPageFinished never fires (see tryInject above).
-                        mainHandler.post { docCommitted = true; pageReadyTick++; latestContentReady() }
+                        installReaderEngine(webView, token)
                     } else if (attempt < 10) {
                         webView.postDelayed({ tryInject(attempt + 1) }, 200)
-                    } else {
-                        if (READER_DEBUG_LOG) android.util.Log.i("FolioLoad", "fallback gave up token=$token committed=$committed")
-                        // Paged documents arrive hidden until the bootstrap reveals them; with no
-                        // bootstrap coming, show the raw chapter rather than a blank page.
-                        webView.evaluateJavascript("if(document.body)document.body.style.opacity='1'", null)
-                        // The content is now visible (revealed above), so the paint
-                        // signal must still fire — otherwise a first-paint cover gate
-                        // (document morph plate / EPUB morph plate) would hold over a
-                        // page that is actually on screen and never dissolve.
-                        mainHandler.post { docCommitted = true; pageReadyTick++; latestContentReady() }
                     }
                 }
                 webView.postDelayed({ tryInject(0) }, 400)
@@ -1168,8 +1173,6 @@ private fun canonicalEpubPath(baseHref: String, src: String): String {
  */
 private fun readerStyleSheet(
     settings: ReaderSettings,
-    revealGate: Boolean = false,
-    lightImage: String = "",
 ): String {
     // Coerce SPREAD → PAGINATED on Android: spread is desktop-only.
     val safeLayoutMode = if (settings.layoutMode == com.folio.reader.settings.LayoutMode.SPREAD)
@@ -1189,33 +1192,26 @@ private fun readerStyleSheet(
     // With neither, the body stays in the root layer and the WebView virtualises tiles
     // normally (only the interest area around the viewport is rasterised): no full-page
     // layer to thrash, no size guessing to jump, and a chrome-toggle reflow is as cheap
-    // as EPUB's. The open-time reveal is still gated — the Compose cover holds until the
-    // fonts settle via the folio-painted signal (onPageFinished deferPaint) — so the raw
-    // first frame and the web-font swap stay hidden. `revealGate` is kept as the
-    // document-path marker for any future, layout-neutral guard.
-    val revealGateCss = if (revealGate) "" else ""
+    // as EPUB's. The Compose cover owns the opening reveal, not a composited body layer.
     return ReaderCss.styleSheet(
         settings,
         PageEngine.colsFor(safeLayoutMode),
         fontStack = { ReaderCss.genericFontStack(it) ?: "'$it',serif" },
         // Scrolling mode: publisher height rules otherwise clamp the document
         // box and the page cannot grow.
-        continuousCss = "html,body{height:auto !important;min-height:100% !important;overflow-y:visible !important;}html{overflow-y:auto !important;}" + revealGateCss,
+        continuousCss = "html,body{height:auto !important;min-height:100% !important;overflow-y:visible !important;}html{overflow-y:auto !important;}",
         // Android paged renders inside an iframe (MulticolEngine); the top
         // document only needs a neutral box, layout happens in the iframe.
         pagedCss = MulticolEngine::frameCss,
-        lightImage = lightImage,
     )
 }
 
 private fun injectReaderCss(
     rawHtml: String,
     settings: ReaderSettings,
-    revealGate: Boolean = false,
-    lightImage: String = "",
 ): String {
     val html = com.folio.reader.epub.ChapterSanitizer.sanitize(rawHtml)
     val css = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/><style id=\"folio-reader-style\">" +
-            readerStyleSheet(settings, revealGate, lightImage) + "</style>"
+            readerStyleSheet(settings) + "</style>"
     return if (html.contains("</head>", ignoreCase = true)) html.replaceFirst(HEAD_CLOSE, "$css</head>") else "$css$html"
 }

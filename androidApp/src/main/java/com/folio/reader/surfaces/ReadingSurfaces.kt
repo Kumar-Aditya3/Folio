@@ -40,7 +40,11 @@ object ReadingSurfaceIntents {
         PendingIntent.getActivity(context, 0, intent(context, kind, id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 }
 
-suspend fun AppGraph.readingSurfaceSnapshot(includeStats: Boolean = true, includeAudio: Boolean = true): ReadingSurfaceSnapshot {
+suspend fun AppGraph.readingSurfaceSnapshot(
+    includeStats: Boolean = true,
+    includeAudio: Boolean = true,
+    includeCovers: Boolean = true,
+): ReadingSurfaceSnapshot {
     val settings = settingsRepository.getGlobalSettings()
     val colors = settings.customAppTheme?.toFolioColors() ?: AppPalette.byId(settings.appThemeId).colors
     val books = bookRepository.getAllBooks().first()
@@ -48,15 +52,15 @@ suspend fun AppGraph.readingSurfaceSnapshot(includeStats: Boolean = true, includ
     val manga = mangaRepository.observeLibrary().first()
     val candidates = books.filter { it.lastOpenedAt != null && it.normalizedProgress < .995 &&
         it.status != com.folio.reader.model.BookStatus.FINISHED && it.status != com.folio.reader.model.BookStatus.ABANDONED }
-        .map { ResumeEntry("book", it.id, it.displayTitle, it.displayAuthor.ifBlank { "Book" }, it.coverPath,
+        .map { ResumeEntry("book", it.id, it.displayTitle, it.displayAuthor.ifBlank { "Book" }, it.coverPath.takeIf { includeCovers },
             it.progressPercent.coerceIn(0, 100), it.lastOpenedAt!!.toEpochMilliseconds()) } +
         documents.filter { it.lastOpenedAt != null && it.normalizedProgress < .995 }.map {
-            ResumeEntry("document", it.id, it.title, it.format.name, it.thumbnailPath,
+            ResumeEntry("document", it.id, it.title, it.format.name, it.thumbnailPath.takeIf { includeCovers },
                 (it.normalizedProgress * 100).toInt().coerceIn(0, 100), it.lastOpenedAt!!.toEpochMilliseconds())
         } + manga.filter { it.lastReadAt != null }.map {
-            ResumeEntry("manga", it.id, it.title, it.author ?: "Manga",
-                it.coverPath?.takeIf { path -> java.io.File(path).isFile }
-                    ?: com.folio.reader.ui.manga.MangaCoverDiskCache.cachedPath(it.sourceId, it.thumbnailUrl),
+            ResumeEntry("manga", it.id, it.title, it.author ?: "Comics",
+                if (includeCovers) it.coverPath?.takeIf { path -> java.io.File(path).isFile }
+                    ?: com.folio.reader.ui.manga.MangaCoverDiskCache.cachedPath(it.sourceId, it.thumbnailUrl) else null,
                 0, it.lastReadAt!!.toEpochMilliseconds())
         }
     var entry: ResumeEntry? = null
@@ -65,7 +69,7 @@ suspend fun AppGraph.readingSurfaceSnapshot(includeStats: Boolean = true, includ
         val chapters = mangaChapterRepository.getChapters(candidate.id)
         if (chapters.isEmpty() || chapters.any { !it.read }) {
             entry = candidate.copy(progress = if (chapters.isEmpty()) 0 else chapters.count { it.read } * 100 / chapters.size)
-            if (entry.cover == null) {
+            if (includeCovers && entry.cover == null) {
                 val series = manga.first { it.id == candidate.id }
                 series.thumbnailUrl?.let { url ->
                     val key = "${series.sourceId}:$url"
@@ -96,7 +100,7 @@ suspend fun AppGraph.readingSurfaceSnapshot(includeStats: Boolean = true, includ
             val live = state.takeIf { it.hasBook && it.bookId == book.id }
             val position = live?.position ?: checkpoint?.position?.takeIf { it.bookId == book.id }
             val chapter = bookRepository.getChaptersForBook(book.id).firstOrNull { it.spineIndex == position?.spineIndex }
-            ListeningEntry(book.id, book.displayTitle, book.displayAuthor, book.coverPath,
+            ListeningEntry(book.id, book.displayTitle, book.displayAuthor, book.coverPath.takeIf { includeCovers },
                 live?.chapterTitle?.takeIf { it.isNotBlank() } ?: chapter?.title.orEmpty(),
                 ((position?.normalizedProgress ?: book.normalizedProgress) * 100).toInt().coerceIn(0, 100),
                 live?.speed ?: checkpoint?.speed ?: 1f,
@@ -113,6 +117,9 @@ suspend fun AppGraph.readingSurfaceSnapshot(includeStats: Boolean = true, includ
 
 class ReadingSurfacePreferences(context: Context) {
     private val prefs = context.getSharedPreferences("reading_surfaces", Context.MODE_PRIVATE)
+    var hideWidgetTitlesAndCovers: Boolean
+        get() = prefs.getBoolean("hide_widget_titles_and_covers", false)
+        set(value) { prefs.edit().putBoolean("hide_widget_titles_and_covers", value).apply() }
     var reminders: Boolean
         get() = prefs.getBoolean("reminders", false)
         set(value) { prefs.edit().putBoolean("reminders", value).apply() }

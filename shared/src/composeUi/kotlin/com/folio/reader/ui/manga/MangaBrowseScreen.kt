@@ -257,7 +257,7 @@ fun MangaBrowseScreen(
                             FolioTheme.colors.tertiary, last = true, onClick = onOpenExtensions)
                     }
                 } else item(key = "extensions-unavailable") {
-                    Text("Extensions run on Android. Import CBZ, ZIP or image folders to read manga on this device.",
+                    Text("Extensions run on Android. Import CBZ, ZIP or image folders to read comics on this device.",
                         style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = FolioTokens.spaceMovement))
                 }
@@ -373,7 +373,7 @@ internal fun BrowseGroupHeading(title: String, first: Boolean = false) {
 internal fun SourceRow(source: MangaSourceInfo, last: Boolean = true, onClick: () -> Unit) {
     FolioHubRow(
         icon = if (source.isLocal) Icons.AutoMirrored.Filled.MenuBook else Icons.Filled.Explore,
-        title = source.name,
+        title = mangaSourceLabel(source.id, source.name),
         subtitle = when {
             source.isLocal -> "CBZ, ZIP and image folders"
             source.supportsLatest -> "Popular titles and latest chapters"

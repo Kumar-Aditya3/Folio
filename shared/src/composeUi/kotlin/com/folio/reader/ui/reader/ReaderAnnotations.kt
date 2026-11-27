@@ -16,9 +16,12 @@ import com.folio.reader.model.locatorsMatch
 import com.folio.reader.model.spotLocator
 import com.folio.reader.settings.ReaderSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The open book's bookmarks, highlights and notes: live collections plus the
@@ -131,10 +134,10 @@ internal class ReaderAnnotations(
         customColor: Int? = defaultHighlightColor(),
         chapterId: String? = null,
         spineIndex: Int? = null,
-        onSaved: ((String) -> Unit)? = null
+        onResult: ((String?) -> Unit)? = null
     ) {
-        val position = positionState.value ?: return
-        val bookId = currentBookId() ?: return
+        val position = positionState.value ?: return run { onResult?.invoke(null); Unit }
+        val bookId = currentBookId() ?: return run { onResult?.invoke(null); Unit }
         val highlight = Highlight(
             id = java.util.UUID.randomUUID().toString(),
             bookId = bookId,
@@ -148,19 +151,19 @@ internal class ReaderAnnotations(
             deviceId = deviceId()
         )
         scope.launch {
-            val saved = runCatching { highlightRepository.insertHighlight(highlight) }.isSuccess
+            val saved = writeSucceeded { highlightRepository.insertHighlight(highlight) }
             if (removedWhileWriting.remove(highlight.id)) {
                 // The reader deleted this highlight while the insert was in flight — the
                 // delete won the race to the UI and lost (or tied) the race to the
                 // database. Finish what the delete started instead of resurrecting the
                 // row; the quote/revisit side-effects below are skipped with it.
                 runCatching { highlightRepository.deleteHighlight(highlight.id) }
+                onResult?.invoke(null)
                 return@launch
             }
             if (saved) {
                 // #9: reflect the highlight in memory only once the write actually persisted.
                 _highlights.value = _highlights.value.filterNot { it.id == highlight.id } + highlight
-                onSaved?.invoke(highlight.id)
                 runCatching {
                     quoteRepository?.insertQuote(
                         Quote(
@@ -185,10 +188,25 @@ internal class ReaderAnnotations(
                         )
                     )
                 }
+                onResult?.invoke(highlight.id)
             } else {
-                // TODO(#9): no error channel in ReaderAnnotations or ReaderViewModel to surface this failed highlight write; the annotation is silently dropped.
+                onResult?.invoke(null)
             }
         }
+    }
+
+    fun saveSelectionNote(chapterId: String, spineIndex: Int, paragraph: Int, text: String, note: String,
+        onResult: (Boolean) -> Unit) {
+        val start = "/$spineIndex/$paragraph:0"
+        val end = "/$spineIndex/$paragraph:end"
+        // If the highlight committed before a note failed, Retry uses that same passage.
+        val existing = _highlights.value.firstOrNull {
+            !it.isDeleted && it.chapterId == chapterId && it.startLocator == start && it.endLocator == end &&
+                it.selectedText == text
+        }
+        if (existing != null) setHighlightNote(existing.id, note, onResult)
+        else addHighlight(start, end, text, chapterId = chapterId, spineIndex = spineIndex,
+            onResult = { id -> if (id != null) setHighlightNote(id, note, onResult) else onResult(false) })
     }
 
     /** The reader's chosen slot in the active theme's highlight palette. */
@@ -216,12 +234,15 @@ internal class ReaderAnnotations(
         }
     }
 
-    fun addNote(content: String, type: com.folio.reader.model.NoteType = com.folio.reader.model.NoteType.GENERAL, highlightId: String? = null) {
+    fun addNote(content: String, type: com.folio.reader.model.NoteType = com.folio.reader.model.NoteType.GENERAL,
+        highlightId: String? = null, onResult: (Boolean) -> Unit = {}) {
         val position = positionState.value
-        val bookId = currentBookId() ?: return
+        val bookId = currentBookId() ?: return onResult(false)
         val highlight = highlightId?.let { id -> _highlights.value.firstOrNull { it.id == id } }
+        if (highlightId != null && highlight == null) return onResult(false)
         val note = Note(
-            id = java.util.UUID.randomUUID().toString(),
+            // Stable across a retry if the note wrote but linking it failed.
+            id = if (highlight == null) java.util.UUID.randomUUID().toString() else highlight.noteId ?: "note-${highlight.id}",
             bookId = bookId,
             // A note on a highlight belongs where the highlight does.
             chapterId = highlight?.chapterId ?: position?.chapterId,
@@ -232,11 +253,14 @@ internal class ReaderAnnotations(
             deviceId = deviceId()
         )
         scope.launch {
-            val saved = runCatching { noteRepository.insertNote(note) }.isSuccess
+            val saved = writeSucceeded { noteRepository.insertNote(note) }
             if (saved) {
                 // #9: reflect the note in memory only once the write actually persisted.
                 _notes.value = _notes.value.filterNot { it.id == note.id } + note
-                if (highlight != null) linkNoteToHighlight(highlight.id, note.id)
+                if (highlight != null && !linkNoteToHighlight(highlight.id, note.id)) {
+                    onResult(false)
+                    return@launch
+                }
                 runCatching {
                     revisitRepository?.insertRevisitItem(
                         RevisitItem(
@@ -249,24 +273,28 @@ internal class ReaderAnnotations(
                         )
                     )
                 }
-            } else {
-                // TODO(#9): no error channel in ReaderAnnotations or ReaderViewModel to surface this failed note write; the annotation is silently dropped.
             }
+            onResult(saved)
         }
     }
 
     /** Points a highlight at its note; the reverse link is what the lists render on. */
-    private fun linkNoteToHighlight(highlightId: String, noteId: String) {
-        val existing = _highlights.value.firstOrNull { it.id == highlightId } ?: return
+    private suspend fun linkNoteToHighlight(highlightId: String, noteId: String): Boolean {
+        val existing = _highlights.value.firstOrNull { it.id == highlightId } ?: return false
+        if (existing.noteId == noteId) return true
         val updated = existing.withNote(noteId)
-        scope.launch {
-            val saved = runCatching { highlightRepository.updateHighlight(updated) }.isSuccess
-            if (saved) {
-                _highlights.value = _highlights.value.map { if (it.id == highlightId) updated else it }
-            } else {
-                // TODO(#9): no error channel in ReaderAnnotations or ReaderViewModel to surface this failed highlight-note link; the link is silently lost on reload.
-            }
-        }
+        if (!writeSucceeded { highlightRepository.updateHighlight(updated) }) return false
+        _highlights.value = _highlights.value.map { if (it.id == highlightId) updated else it }
+        return true
+    }
+
+    private suspend fun writeSucceeded(write: suspend () -> Unit): Boolean = try {
+        withContext(Dispatchers.IO) { write() }
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
     /** The note attached to a highlight, if it has one. */
@@ -274,21 +302,20 @@ internal class ReaderAnnotations(
         highlight.noteId?.let { id -> _notes.value.firstOrNull { it.id == id && !it.isDeleted } }
 
     /** Adds or replaces the note on a highlight. */
-    fun setHighlightNote(highlightId: String, content: String) {
-        val existing = noteFor(_highlights.value.firstOrNull { it.id == highlightId } ?: return)
+    fun setHighlightNote(highlightId: String, content: String, onResult: (Boolean) -> Unit = {}) {
+        val existing = noteFor(_highlights.value.firstOrNull { it.id == highlightId } ?: return onResult(false))
+        if (content.isBlank()) return onResult(false)
         if (existing != null) {
-            if (content.isBlank()) return
             val updated = existing.copy(content = content, updatedAt = kotlinx.datetime.Clock.System.now())
             scope.launch {
-                val saved = runCatching { noteRepository.updateNote(updated) }.isSuccess
+                val saved = writeSucceeded { noteRepository.updateNote(updated) }
                 if (saved) {
                     _notes.value = _notes.value.map { if (it.id == updated.id) updated else it }
-                } else {
-                    // TODO(#9): no error channel in ReaderAnnotations or ReaderViewModel to surface this failed note update; the edit is silently reverted on reload.
                 }
+                onResult(saved)
             }
         } else {
-            addNote(content, highlightId = highlightId)
+            addNote(content, highlightId = highlightId, onResult = onResult)
         }
     }
 

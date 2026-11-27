@@ -34,16 +34,7 @@ import com.folio.reader.ui.components.FolioCategoryRail
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 
-/**
- * The books shelf's rail: the collection shelves lead it in the manga and
- * documents libraries' style — the mode switch, then Main and the other
- * collection chips, then the Edit chip — while every other filter (status,
- * series, clear) folds into one dropdown pinned at the rail's right-most end.
- *
- * The shelf chips scroll between the two anchors, so the switch stays at the
- * head of the row and the filter dropdown stays reachable no matter how many
- * collections exist.
- */
+/** The books shelf's scrollable collections, editor and filter controls. */
 @Composable
 internal fun LibraryFilterChips(
     filter: LibraryViewModel.FilterState,
@@ -56,14 +47,8 @@ internal fun LibraryFilterChips(
     onReorderCollections: (List<String>) -> Unit,
     onRenameCollection: (String, String) -> Unit,
     onDeleteCollection: (String) -> Unit,
-    leading: (@Composable () -> Unit)? = null
+    verticalCategories: Boolean = false,
 ) {
-    // One rail, one scroller. The Filters dropdown used to be pinned as an
-    // unweighted child to the right of the chip row; pinned, it permanently
-    // occupied the rail's right-hand end and clipped the collections scrolling
-    // underneath it. It is now the rail's last chip, so the switch, the
-    // collections, Edit and Filters all share one uninterrupted scroll and
-    // nothing overlaps the categories.
     FolioCategoryRail(
         categories = collections.map { FolioCategoryChip(it.id, it.name, it.id != FolioCollection.MAIN_ID || collections.size > 1) },
         selectedId = selectedCollectionId,
@@ -72,14 +57,14 @@ internal fun LibraryFilterChips(
         onRename = onRenameCollection,
         onDelete = onDeleteCollection,
         onEdit = onEditCollections,
-        leading = leading,
-        trailing = {
+        vertical = verticalCategories,
+        trailing = if (verticalCategories) null else ({
             FilterDropdown(
                 filter = filter,
                 allSeries = allSeries,
                 onFilterChange = onFilterChange,
             )
-        },
+        }),
     )
 }
 
@@ -89,7 +74,7 @@ internal fun LibraryFilterChips(
  * toggle in place (several can combine); picking a series closes the menu.
  */
 @Composable
-private fun FilterDropdown(
+internal fun FilterDropdown(
     filter: LibraryViewModel.FilterState,
     allSeries: List<Series>,
     onFilterChange: (LibraryViewModel.FilterState) -> Unit,

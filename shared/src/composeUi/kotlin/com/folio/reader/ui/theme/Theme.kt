@@ -263,7 +263,9 @@ enum class AppPalette(
     CELADON("celadon", "Celadon", false, CeladonFolioColors),
     AMETHYST("amethyst", "Amethyst", true, AmethystFolioColors),
     CITRINE("citrineglass", "Citrine", false, CitrineFolioColors),
-    BLACKLIGHT("blacklight", "Blacklight", true, BlacklightFolioColors);
+    BLACKLIGHT("blacklight", "Blacklight", true, BlacklightFolioColors),
+    PAPER_INK("paper-ink", "Paper & ink", false, folioArtDirection("paper-ink", light = true)),
+    PAPER_INK_NIGHT("paper-ink-night", "Paper & ink night", true, folioArtDirection("paper-ink", light = false));
 
 
     companion object {
@@ -369,6 +371,7 @@ data class ThemePack(
     fun readerThemeId(dark: Boolean): String = if (dark) darkReaderThemeId else lightReaderThemeId
 
     val material: String get() = when (id) {
+        "paper-ink" -> "Ivory and leaf / ink and jade"
         "classic" -> "Steel · oxblood · amber"
         "paper" -> "Vellum · indigo · ice blue"
         "forest" -> "Pine · rust · cornflower"
@@ -385,6 +388,14 @@ data class ThemePack(
     }
 
     companion object {
+        val PAPER_INK = ThemePack("paper-ink", "Paper & ink", "Paper & ink night",
+            AppPalette.PAPER_INK.id, AppPalette.PAPER_INK_NIGHT.id, "paper", "charcoal")
+
+        fun forPalette(palette: AppPalette): ThemePack? = when (palette) {
+            AppPalette.PAPER_INK, AppPalette.PAPER_INK_NIGHT -> PAPER_INK
+            else -> ALL.firstOrNull { it.lightAppPaletteId == palette.id || it.darkAppPaletteId == palette.id }
+        }
+
         val ALL = listOf(
             // Classic / Charcoal - Default Clean
             ThemePack("classic", "Classic", "Charcoal", "light", "dark", "classic", "charcoal"),
@@ -430,9 +441,7 @@ data class ThemePack(
 fun flipThemeMode(settings: ReaderSettings): ReaderSettings {
     if (settings.customAppTheme != null) return settings
     val resolved = AppPalette.byId(settings.appThemeId)
-    val pack = ThemePack.ALL.firstOrNull {
-        it.lightAppPaletteId == resolved.id || it.darkAppPaletteId == resolved.id
-    } ?: return settings
+    val pack = ThemePack.forPalette(resolved) ?: return settings
     val dark = resolved.isDark
     val readerFollows = settings.customTheme == null &&
         (settings.themeId == pack.readerThemeId(dark) || settings.themeId == pack.readerThemeId(!dark))
@@ -916,9 +925,7 @@ object FolioTheme {
         val materialSettings = remember(materials) { materials.normalized() }
         val materialScene = remember(materialSettings.enabled) { if (materialSettings.enabled) MaterialLightScene() else null }
         val resolvedMotion = rememberResolvedMotion(motion)
-        val pack = remember(palette) { ThemePack.ALL.firstOrNull {
-            it.lightAppPaletteId == palette.id || it.darkAppPaletteId == palette.id
-        } }
+        val pack = remember(palette) { ThemePack.forPalette(palette) }
         CompositionLocalProvider(
             LocalMotionPreferences provides motion,
             LocalMaterialPreferences provides materialSettings,
@@ -934,7 +941,7 @@ object FolioTheme {
             colors = colors,
             typography = typo,
             opacity = opacity,
-            daylight = daylight ?: rememberDaylight(),
+            daylight = daylight ?: if (pack == ThemePack.PAPER_INK) FolioDaylight.Neutral else rememberDaylight(),
             vibrancy = vibrancy,
             sheen = sheen,
         ) {

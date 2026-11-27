@@ -4,7 +4,9 @@ import com.folio.reader.manga.ChapterNumberParser
 import com.folio.reader.manga.MangaBackend
 import com.folio.reader.manga.MangaChapter
 import com.folio.reader.manga.MangaChapterRepository
+import com.folio.reader.manga.MangaDownload
 import com.folio.reader.manga.MangaDownloadManager
+import com.folio.reader.manga.MangaDownloadStatus
 import com.folio.reader.manga.MangaEntry
 import com.folio.reader.manga.MangaHistoryRepository
 import com.folio.reader.manga.MangaRepository
@@ -63,6 +65,7 @@ class MangaDetailViewModel(
         filterChapters(list, chapterFilter.value)
 
     fun setChapterFilter(f: ChapterFilter) {
+        if (chapterFilter.value != f) clearChapterSelection()
         chapterFilter.value = f
         val id = manga.value?.id ?: return
         scope.launch { settingsRepo.setRaw("$KEY_CHAPTER_FILTER.$id", f.name) }
@@ -129,7 +132,7 @@ class MangaDetailViewModel(
     val myCategoryIds = MutableStateFlow<Set<String>?>(null)
 
     suspend fun setCategories(ids: Set<String>, addToLibrary: Boolean = false) {
-        val id = requireNotNull(manga.value) { "Manga is not loaded." }.id
+        val id = requireNotNull(manga.value) { "Comic is not loaded." }.id
         val target = ids.ifEmpty {
             setOf(requireNotNull(categoryRepo.defaultCategory()) { "No default category is available." }.id)
         }
@@ -214,14 +217,14 @@ class MangaDetailViewModel(
                 chapters.value = chapterRepo.getChapters(m.id)
                 val newCount = chapters.value.count { it.id !in oldIds }
                 refreshNotice.value = if (detailResult.isFailure) {
-                    "Chapters loaded. Manga details could not refresh: ${detailResult.exceptionOrNull()?.message}"
+                    "Chapters loaded. Comic details could not refresh: ${detailResult.exceptionOrNull()?.message}"
                 } else if (newCount > 0) "$newCount new chapters" else "Already up to date"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 println("MangaDetail refresh failed: " + e.stackTraceToString())
                 if (chapters.value.isEmpty()) {
-                    error.value = e.message ?: "Failed to load manga"
+                    error.value = e.message ?: "Failed to load this comic"
                 } else {
                     refreshNotice.value = "Could not refresh: ${e.message ?: "source unavailable"}. Showing saved chapters."
                 }
@@ -264,9 +267,8 @@ class MangaDetailViewModel(
         }
     }
 
-    /** Selects every chapter so bulk read/unread/download apply to the whole series. */
-    fun selectAllChapters() {
-        selectedChapterIds.value = chapters.value.map { it.id }.toSet()
+    fun selectShownChapters(shown: List<MangaChapter>) {
+        selectedChapterIds.value = shown.mapTo(mutableSetOf()) { it.id }
         chapterSelectionMode.value = selectedChapterIds.value.isNotEmpty()
     }
 
@@ -294,37 +296,22 @@ class MangaDetailViewModel(
         scope.launch { manager.queueChapter(chapter.mangaId, chapter) }
     }
 
-    /** Cancels a queued or in-flight download (also removes partially written pages). */
-    fun cancelDownload(chapter: MangaChapter) {
-        val manager = downloadManager ?: return
+    fun retryDownload(chapter: MangaChapter) {
+        val repo = downloadRepo ?: return
         scope.launch {
-            downloadStates.value[chapter.id]?.let { manager.cancel(it.id) }
+            val failed = repo.observeQueue().first().firstOrNull { it.chapterId == chapter.id }
+            if (failed?.status == MangaDownloadStatus.ERROR) repo.update(failed.copy(status = MangaDownloadStatus.QUEUED, error = null))
         }
     }
 
-    /**
-     * Cancels every still-active download for this series in one action — the
-     * series-level counterpart to [downloadUnread]/[download]. Finished (DOWNLOADED)
-     * entries are left alone; queued, in-flight and errored ones are removed along with
-     * any partially written pages.
-     */
-    fun cancelAllDownloads() {
+    /** Removes confirmed queue entries and partial files, never a completed copy. */
+    fun cancelDownloads(confirmedIds: Set<String>) {
         val manager = downloadManager ?: return
         val id = manga.value?.id ?: return
         scope.launch {
             downloadRepo?.observeQueue()?.first().orEmpty()
-                .filter { it.mangaId == id && it.status != com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED }
+                .filter { it.id in confirmedIds && it.mangaId == id && it.status != MangaDownloadStatus.DOWNLOADED }
                 .forEach { manager.cancel(it.id) }
-        }
-    }
-
-    /** Deletes a finished download's pages from storage. */
-    fun deleteDownload(chapter: MangaChapter) {
-        val manager = downloadManager ?: return
-        scope.launch {
-            manager.deleteChapterDownload(chapter.mangaId, chapter.id)
-            chapterRepo.setDownloadedPages(chapter.id, 0)
-            chapters.value = chapterRepo.getChapters(chapter.mangaId)
         }
     }
 
@@ -344,11 +331,8 @@ class MangaDetailViewModel(
         chapterSelectionMode.value = false
     }
 
-    private fun selectedChapters(): List<com.folio.reader.manga.MangaChapter> =
-        chapters.value.filter { it.id in selectedChapterIds.value }
-
-    fun bulkMarkRead(read: Boolean) {
-        val ids = selectedChapterIds.value.toList()
+    fun bulkMarkRead(read: Boolean, shownSelection: Set<String>) {
+        val ids = shownSelection.toList()
         val mangaId = manga.value?.id ?: return
         scope.launch {
             chapterRepo.markRead(ids, read)
@@ -358,9 +342,9 @@ class MangaDetailViewModel(
         }
     }
 
-    fun bulkDownload() {
+    fun bulkDownload(shownSelection: Set<String>) {
         val manager = downloadManager ?: return
-        val sel = selectedChapters()
+        val sel = chapters.value.filter { it.id in shownSelection }
         scope.launch {
             sel.sortedWith(STORY_ORDER).forEach {
                 manager.queueChapter(it.mangaId, it)
@@ -369,16 +353,26 @@ class MangaDetailViewModel(
         }
     }
 
-    fun bulkDeleteDownloads() {
+    fun deleteDownloads(confirmedIds: Set<String>) {
         val manager = downloadManager ?: return
-        val sel = selectedChapters()
+        val m = manga.value?.takeUnless { it.isLocal } ?: return
+        val sel = chapters.value.filter { it.mangaId == m.id && it.id in confirmedIds }
+        if (sel.isEmpty()) return
         scope.launch {
-            sel.forEach { chapter ->
-                manager.deleteChapterDownload(chapter.mangaId, chapter.id)
-                chapterRepo.setDownloadedPages(chapter.id, 0)
+            try {
+                val queue = downloadRepo?.observeQueue()?.first().orEmpty().associateBy { it.chapterId }
+                sel.filter { it.hasOfflineCopy(queue[it.id]) }.forEach { chapter ->
+                    manager.deleteChapterDownload(m.id, chapter.id)
+                    chapterRepo.setDownloadedPages(chapter.id, 0)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                refreshNotice.value = "Could not remove all requested offline files."
+            } finally {
+                chapters.value = chapterRepo.getChapters(m.id)
+                clearChapterSelection()
             }
-            chapters.value = chapterRepo.getChapters(sel.firstOrNull()?.mangaId ?: "")
-            clearChapterSelection()
         }
     }
 
@@ -412,7 +406,7 @@ class MangaDetailViewModel(
     fun recordHistory(chapterId: String?) {
         val m = manga.value ?: return
         scope.launch {
-            val name = chapterId?.let { id -> chapterRepo.getChapters(m.id).firstOrNull { it.id == id }?.name }
+            val name = chapterId?.let { chapterRepo.getChapter(it)?.name }
             historyRepo.record(
                 mangaId = m.id,
                 chapterId = chapterId,
@@ -424,4 +418,11 @@ class MangaDetailViewModel(
             )
         }
     }
+}
+
+/** Finished copies are removable; an active transfer has its own cancel action. */
+internal fun MangaChapter.hasOfflineCopy(download: MangaDownload?): Boolean = when (download?.status) {
+    MangaDownloadStatus.DOWNLOADED -> true
+    MangaDownloadStatus.QUEUED, MangaDownloadStatus.DOWNLOADING, MangaDownloadStatus.ERROR -> false
+    null -> downloadedPages > 0
 }

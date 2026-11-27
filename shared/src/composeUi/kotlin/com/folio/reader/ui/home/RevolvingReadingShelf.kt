@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -75,6 +76,7 @@ internal fun RevolvingReadingShelf(
     onSelected: (ReadingNowItem) -> Unit,
     onContinue: (ReadingNowItem) -> Unit,
     activeKey: String? = items.getOrNull(controller.settledIndex)?.shelfKey(),
+    coverLimit: Dp = 176.dp,
 ) {
     if (items.isEmpty()) return
     val tabMorphActive = LocalTabMorphActive.current
@@ -102,10 +104,10 @@ internal fun RevolvingReadingShelf(
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
             val widthPx = with(density) { maxWidth.toPx() }
-            val coverWidth = (maxWidth * .50f).coerceAtMost(176.dp)
+            val coverWidth = (maxWidth * .50f).coerceAtMost(coverLimit)
             val coverHeight = coverWidth * FolioTokens.coverAspect
             val stageHeight = coverHeight + 28.dp
-            val stepPx = widthPx * .65f
+            val stepPx = (widthPx * .65f).coerceAtLeast(1f)
             FolioGlassScene(moving = controller.moving) {
                 Box(Modifier.fillMaxWidth().height(stageHeight)) {
                     Layout(
@@ -120,7 +122,7 @@ internal fun RevolvingReadingShelf(
                             .onPreviewKeyEvent { event ->
                                 if (!tabMorphActive && items.size > 1 && event.type == KeyEventType.KeyUp &&
                                     (event.key == Key.DirectionLeft || event.key == Key.DirectionRight)) {
-                                    controller.step(if (event.key == Key.DirectionRight) 1 else -1, spec, animated)
+                                    controller.step(if ((event.key == Key.DirectionRight) == (direction > 0)) 1 else -1, spec, animated)
                                     true
                                 } else false
                             }
@@ -136,8 +138,7 @@ internal fun RevolvingReadingShelf(
                         content = {
                             items.forEachIndexed { index, item -> key(item.shelfKey()) {
                                 val isFront = index == selectedIndex
-                                val openLabel = if (item.kind == HomeItemKind.MANGA && item.chapterId == null)
-                                    "Choose a chapter in ${item.title}" else "Continue reading ${item.title}"
+                                val openLabel = item.deskAction().accessibilityLabel(item.title)
                                 Box(Modifier.clickable(enabled = !tabMorphActive, role = Role.Button) {
                                     if (isFront && !controller.moving) onContinue(item) else controller.select(index, spec, animated)
                                 }.semantics(mergeDescendants = true) {

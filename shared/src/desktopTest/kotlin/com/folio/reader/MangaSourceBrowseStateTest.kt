@@ -74,4 +74,26 @@ class MangaSourceBrowseStateTest {
             vm.scope.cancel()
         }
     }
+
+    @Test fun reopeningTheSameSourceHonorsEachVisitsSubmittedQuery() = runBlocking {
+        val source = MangaSourceInfo(7_033, "Source visits", "en")
+        val backend = object : MangaBackend by MangaReaderProgressTest.FakeBackend(emptyMap()) {
+            override suspend fun fetchBrowse(sourceId: Long, page: Int, mode: BrowseMode, query: String,
+                filters: List<MangaFilter>?): MangaBrowsePage = MangaBrowsePage(listOf(MangaBrowseItem("/$query", query)), false)
+        }
+        val repo = MangaReaderProgressTest.FakeMangaRepo()
+        val categories = MangaReaderProgressTest.FakeCategoryRepo()
+        val original = SourceBrowseViewModel(backend, source, repo, categories, initialQuery = "First title")
+        val revisit = SourceBrowseViewModel(backend, source, repo, categories, initialQuery = "Cats + Dogs & Birds")
+        try {
+            val old = withTimeout(3_000) { original.state.first { !it.loading && it.items.isNotEmpty() } }
+            val fresh = withTimeout(3_000) { revisit.state.first { !it.loading && it.items.isNotEmpty() } }
+            assertEquals("First title", old.items.single().title)
+            assertEquals("Cats + Dogs & Birds", fresh.items.single().title)
+            assertEquals("First title", original.state.value.query)
+        } finally {
+            original.scope.cancel()
+            revisit.scope.cancel()
+        }
+    }
 }

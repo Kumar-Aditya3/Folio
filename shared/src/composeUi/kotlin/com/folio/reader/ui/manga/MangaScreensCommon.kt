@@ -44,17 +44,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.folio.reader.manga.LOCAL_SOURCE_ID
 import com.folio.reader.manga.MangaBrowseItem
 import com.folio.reader.manga.MangaSourceInfo
 import com.folio.reader.ui.components.FolioCoverRailSkeleton
 import com.folio.reader.ui.components.FolioSourceSectionSkeleton
 import com.folio.reader.ui.components.glassPanel
 import com.folio.reader.ui.components.folioTypeGround
+import com.folio.reader.ui.library.LocalLibraryCategoryReveal
+import com.folio.reader.ui.library.libraryBodyStartGutter
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import kotlinx.coroutines.launch
 import com.folio.reader.ui.theme.MotionKey
 import com.folio.reader.ui.theme.rememberMotionAnimation
+
+/** Label for the built-in source; persisted and extension-supplied names are left as-is. */
+fun mangaSourceLabel(sourceId: Long, sourceName: String): String =
+    if (sourceId == LOCAL_SOURCE_ID) "Local comics" else sourceName
 
 @Composable
 internal fun SourceSearchResults(
@@ -93,10 +100,26 @@ internal fun SourceSearchResults(
     val finished = globalResults.count { !it.loading }
     val failed = globalResults.count { !it.loading && it.error != null }
     val totalItems = globalResults.sumOf { it.items.size }
+    if (LocalLibraryCategoryReveal.current != null && !preparing && globalResults.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            com.folio.reader.ui.components.EmptyState(
+                icon = Icons.Filled.Search,
+                headline = "No installed sources ready",
+                body = "Check installed extensions and selected languages, then retry.",
+                action = { androidx.compose.material3.TextButton(onClick = viewModel::retryGlobalSearch) { Text("Retry unavailable sources") } },
+            )
+        }
+        return
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(FolioTokens.space3),
+        contentPadding = PaddingValues(
+            start = libraryBodyStartGutter(FolioTokens.space3),
+            end = FolioTokens.space3,
+            top = FolioTokens.space3,
+            bottom = FolioTokens.space3,
+        ),
         verticalArrangement = Arrangement.spacedBy(FolioTokens.space3),
     ) {
         item {
@@ -176,7 +199,7 @@ internal fun GlobalSourceSection(
     onViewAll: () -> Unit,
     onOpenManga: (MangaBrowseItem) -> Unit,
 ) {
-    com.folio.reader.ui.components.FolioHubSection(result.source.name, FolioTheme.colors.tertiary) {
+    com.folio.reader.ui.components.FolioHubSection(mangaSourceLabel(result.source.id, result.source.name), FolioTheme.colors.tertiary) {
         if (!result.loading || result.items.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             androidx.compose.material3.TextButton(onClick = onViewAll) {
                 Text(if (result.items.isEmpty()) "Open source" else "View all")

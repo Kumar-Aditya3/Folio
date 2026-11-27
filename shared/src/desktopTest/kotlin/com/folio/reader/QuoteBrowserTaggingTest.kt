@@ -9,12 +9,15 @@ import com.folio.reader.model.Tag
 import com.folio.reader.ui.quotes.QuoteBrowserViewModel
 import com.folio.reader.ui.quotes.QuoteDisplayItem
 import com.folio.reader.manga.MangaNote
+import com.folio.reader.manga.MangaChapter
+import com.folio.reader.manga.MangaEntry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -50,7 +53,11 @@ class QuoteBrowserTaggingTest {
         "tag-b" to "Research",
     )
 
-    private fun newVm(observeMangaNotes: (() -> Flow<List<MangaNote>>)? = null) = QuoteBrowserViewModel(
+    private fun newVm(
+        observeMangaNotes: (() -> Flow<List<MangaNote>>)? = null,
+        getManga: suspend (String) -> MangaEntry? = { null },
+        getMangaChapters: suspend (String) -> List<MangaChapter> = { emptyList() },
+    ) = QuoteBrowserViewModel(
         getAllQuotes = { flowOf(quotes) },
         getBook = { id -> books.find { it.id == id } },
         getChaptersForBook = { emptyList() },
@@ -73,6 +80,8 @@ class QuoteBrowserTaggingTest {
         addTagToHighlight = { hl, tag -> highlightTags.getOrPut(hl) { mutableListOf() }.add(tag) },
         removeTagFromHighlight = { hl, tag -> highlightTags[hl]?.remove(tag) },
         observeAllMangaNotes = observeMangaNotes,
+        getManga = getManga,
+        getMangaChapters = getMangaChapters,
     )
 
     private suspend fun awaitItems(
@@ -145,7 +154,7 @@ class QuoteBrowserTaggingTest {
     @Test
     fun bookAndTagFiltersSkipTheMangaSourceButTextSearchKeepsIt() = runBlocking {
         var subscriptions = 0
-        val vm = newVm { flow { subscriptions++; emit(emptyList()) } }
+        val vm = newVm(observeMangaNotes = { flow { subscriptions++; emit(emptyList()) } })
         try {
             val bookOnly = QuoteBrowserViewModel.FilterState(bookId = "b-1")
             val tagOnly = QuoteBrowserViewModel.FilterState(tagIds = setOf("tag-a"))
@@ -159,6 +168,24 @@ class QuoteBrowserTaggingTest {
             assertTrue(search.includesMangaNotes)
             vm.mangaItems(search).first()
             assertEquals(1, subscriptions)
+        } finally { vm.close() }
+    }
+
+    @Test
+    fun mangaNotesKeepTheExactPageAndSearchChapterTitlesWithoutRequerying() = runBlocking<Unit> {
+        val manga = MangaEntry("manga", 1L, "Source", "manga", "A Series")
+        val first = MangaNote("included", manga.id, "chapter", 16, "A handwritten note")
+        val missing = first.copy(id = "missing", chapterId = "gone", content = "Another note")
+        var chapterQueries = 0
+        val vm = newVm(observeMangaNotes = { flowOf(listOf(first, missing)) }, getManga = { manga },
+            getMangaChapters = { chapterQueries++; listOf(MangaChapter("chapter", manga.id, "/2", "Second chapter")) })
+        try {
+            val page = withTimeout(5_000) { vm.mangaItems(QuoteBrowserViewModel.FilterState(searchQuery = " second ")).first().single() }
+            assertTrue(page.canOpenPage)
+            assertEquals(16, page.note.pageIndex)
+            val offShelf = vm.mangaItems(QuoteBrowserViewModel.FilterState(searchQuery = "another")).first().single()
+            assertFalse(offShelf.canOpenPage)
+            assertEquals(1, chapterQueries)
         } finally { vm.close() }
     }
 

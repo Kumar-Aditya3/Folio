@@ -1,7 +1,7 @@
 package com.folio.reader.ui.library
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,44 +40,31 @@ import com.folio.reader.ui.theme.LocalFolioTopInset
  * then fill, which is the reported flash. Same reasoning as [HomeSkeleton]; the two
  * now agree about how this app waits.
  *
- * Every measure is the real one lifted from [LibraryGrid] and [FeaturedShelfEntry]:
- * the adaptive `coverGridMin` column floor, `gutter` side margins, the `space3 + topInset`
- * head inset, `spaceBeat` between rows and `space3` between columns, the feature row
- * spanning the full line, and `coverFeature` over its own type block. A skeleton
- * that approximates is worse than a spinner — it promises a geometry and breaks it —
- * so these are read from the same tokens the grid uses rather than copied as
- * literals.
- *
- * Columns are not counted here. `GridCells.Adaptive` decides that from the width the
- * grid is actually given, and the skeleton is given the same width, so the two agree
- * without either doing the arithmetic.
+ * The Android shelf uses the same column calculation as [BookGrid], so the
+ * placeholder and real covers agree on the width left beside the sidebar.
  */
 @Composable
-internal fun LibrarySkeleton(modifier: Modifier = Modifier) {
+internal fun LibrarySkeleton(modifier: Modifier = Modifier, coverSize: Float = DEFAULT_COVER_SIZE) {
     val phase = rememberShimmerPhase()
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = FolioTokens.coverGridMin),
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = FolioTokens.gutter,
-            end = FolioTokens.gutter,
-            top = FolioTokens.space3 + LocalFolioTopInset.current,
-            bottom = FolioTokens.spaceMovement + LocalFolioBarInset.current,
-        ),
-        verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceBeat),
-        horizontalArrangement = Arrangement.spacedBy(FolioTokens.space3),
-        // Nothing is interactive while the shelf is unmeasured, and a scroll
-        // gesture against a skeleton only strands the reader mid-flight when the
-        // real grid takes over with its own scroll position.
-        userScrollEnabled = false,
-    ) {
-        // One feature cell, then rows of plain cards. Enough of each to fill the
-        // viewport at this row height; the grid is not visible past the fold and
-        // drawing more just costs frames.
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            FeatureSkeleton(phase)
+    val sidebarLayout = LocalLibraryCategoryReveal.current != null
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = if (!sidebarLayout) GridCells.Adaptive(FolioTokens.coverGridMin)
+                else GridCells.Fixed(bookShelfColumns(maxWidth, coverSize)),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = libraryBodyStartGutter(FolioTokens.gutter),
+                end = FolioTokens.gutter,
+                top = FolioTokens.space3 + LocalFolioTopInset.current,
+                bottom = FolioTokens.spaceMovement + LocalFolioBarInset.current,
+            ),
+            verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceBeat),
+            horizontalArrangement = Arrangement.spacedBy(FolioTokens.space3),
+            userScrollEnabled = false,
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) { FeatureSkeleton(phase) }
+            items(count = SKELETON_CARDS) { CellSkeleton(phase) }
         }
-        items(count = SKELETON_CARDS) { CellSkeleton(phase) }
     }
 }
 

@@ -124,6 +124,7 @@ window.__folioSeek=fw('__folioSeek');window.__folioSeekTo=fw('__folioSeekTo');wi
 window.__folioRestyle=fw('__folioRestyle');window.__folioClearSel=fw('__folioClearSel');window.__folioStampImgs=fw('__folioStampImgs');
 window.__folioPaintHighlights=fw('__folioPaintHighlights');window.__folioRelayout=fw('__folioRelayout');
 window.__folioSetInsets=fw('__folioSetInsets');
+window.__folioSetReducedMotion=fw('__folioSetReducedMotion');
 body.style.opacity='1';
 }catch(e){try{document.body.style.opacity='1';document.title='folio-engdiag:bootthrow:'+String((e&&e.message)||e).replace(/[:]/g,' ').slice(0,90)+':1';}catch(e2){}}
 })();
@@ -138,11 +139,15 @@ body.style.opacity='1';
         marginLeft: Float,
         marginRight: Float,
         measure: Int,
-        diag: Boolean = false
+        diag: Boolean = false,
+        reducedMotion: Boolean = false,
+        animateChapterEntry: Boolean = true,
+        paintToken: Int = 0,
     ): String = """
 (function(){
 if(window.__folioInner)return;window.__folioInner=true;
 var MT=$marginTop,MB=$marginBottom,ML=$marginLeft,MR=$marginRight,MEASURE=$measure,posFrac=$fraction,DIAG=$diag,nonce=0;
+var reducedMotion=$reducedMotion,animateChapterEntry=$animateChapterEntry,paintToken=$paintToken,paintSent=false;
 var doc=document,root=doc.documentElement,bodyEl=doc.body;
 try{console.log('FOLIO-BUILD paged v23 frac='+posFrac);}catch(e){}
 root.style.opacity='0';
@@ -156,6 +161,8 @@ var stickEl=null,stickTarget='',stickUntil=0,stickTries=0,stickStable=0,stickTim
 function scroller(){return parent.document.getElementById('folio-scroller');}
 function frameEl(){return parent.document.getElementById('folio-frame');}
 function report(s){try{parent.document.title=s;}catch(e){}}
+function motionOn(){return !reducedMotion&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches;}
+function present(){if(!paintToken||paintSent)return;paintSent=true;requestAnimationFrame(function(){try{parent.FolioReader.presented(paintToken);}catch(e){}});}
 // Diagnostic: dumps the metrics that would move if the chapter is being resized after
 // paint (font-size = boosting, pw/ph = viewport, sw/total = column measure). Surfaces in
 // logcat under FolioPage via onConsoleMessage when READER_DEBUG_LOG is on.
@@ -274,24 +281,38 @@ function apply(animate){vShift=pageVShift();diag('apply');setX(page*pitch(),anim
 // instead of a reload flash. Forward (opened at the start, posFrac≈0) enters from the
 // right like a next-page turn; backward (opened at the end, posFrac≈1) enters from the
 // left like a prev-page turn. Runs once per engine; in-chapter turns are untouched.
-function revealIn(){revealed=true;diag('reveal');var fe=frameEl();if(!fe){root.style.opacity='1';return;}vShift=pageVShift();var landing=-page*pitch();var dir=(posFrac<=0.001)?1:-1;var off=Math.round(pageW()*0.16);var vy=Math.round(vShift);fe.style.transition='none';fe.style.transform='translate3d('+(landing+dir*off)+'px,'+vy+'px,0)';root.style.transition='opacity .2s ease';root.style.opacity='0';requestAnimationFrame(function(){requestAnimationFrame(function(){fe.style.transition='transform .28s cubic-bezier(.2,.7,.3,1)';fe.style.transform='translate3d('+landing+'px,'+vy+'px,0)';root.style.opacity='1';});});}
+function revealIn(){
+  revealed=true;diag('reveal');var fe=frameEl();
+  if(!fe||!animateChapterEntry||!motionOn()){apply(false);root.style.opacity='1';present();return;}
+  vShift=pageVShift();var landing=-page*pitch(),dir=posFrac<=0.001?1:-1;
+  var off=Math.round(pageW()*0.08),vy=Math.round(vShift);
+  fe.style.transition='none';fe.style.transform='translate3d('+(landing+dir*off)+'px,'+vy+'px,0)';
+  root.style.opacity='0';
+  requestAnimationFrame(function(){requestAnimationFrame(function(){
+    if(motionOn())root.style.transition='opacity .16s ease';
+    apply(motionOn());root.style.opacity='1';present();
+  });});
+}
 function report_(){
   var p=maxPage()>0?page/maxPage():0;
   report('folio-progress:'+p.toFixed(4)+':'+(page+1)+':'+total+':false');
 }
 var settleT=null;function settle(){if(settleT)clearTimeout(settleT);settleT=setTimeout(function(){animating=false;settleT=null;report_();},380);}
-var lastEdge=0;function edge(w){var n=Date.now();if(n-lastEdge<600)return;lastEdge=n;
-  // Boundary turn: slide the current page off in the travel direction, THEN ask the
-  // host to load the neighbour, so crossing chapters reads as the page leaving rather
-  // than a reload pop. The incoming chapter's revealIn() slides in from the opposite
-  // side. If the host does NOT reload (book's first/last chapter, no neighbour), this
-  // engine survives and the deferred slide-back bounces the page home; on a real
-  // reload this whole context is torn down first, so the bounce never runs.
+var lastEdge=0,edgeRequest=null,edgeReturn=null;
+function edge(w){var n=Date.now();if(n-lastEdge<600){apply(false);return;}lastEdge=n;
+  if(!motionOn()){apply(false);report('folio-edge:'+w+':'+(++nonce));return;}
+  // Hint at the direction without removing the current page while the next one loads.
   var fe=frameEl(),cur=-page*pitch(),vy=Math.round(vShift);
-  if(fe){fe.style.transition='transform .18s ease-in';fe.style.transform='translate3d('+(w==='end'?cur-pageW():cur+pageW())+'px,'+vy+'px,0)';}
-  setTimeout(function(){report('folio-edge:'+w+':'+(++nonce));},160);
-  setTimeout(function(){var f2=frameEl();if(f2){f2.style.transition='transform .2s ease-out';f2.style.transform='translate3d('+cur+'px,'+vy+'px,0)';}},900);
+  var nudge=Math.round(pageW()*.06);
+  if(fe){fe.style.transition='transform .10s ease-out';fe.style.transform='translate3d('+(w==='end'?cur-nudge:cur+nudge)+'px,'+vy+'px,0)';}
+  edgeRequest=setTimeout(function(){edgeRequest=null;report('folio-edge:'+w+':'+(++nonce));},90);
+  edgeReturn=setTimeout(function(){edgeReturn=null;apply(motionOn());},180);
 }
+function interruptEdge(){if(edgeRequest!==null){clearTimeout(edgeRequest);edgeRequest=null;}if(edgeReturn!==null){clearTimeout(edgeReturn);edgeReturn=null;apply(false);}}
+window.__folioSetReducedMotion=function(value){
+  var changed=reducedMotion!==!!value;reducedMotion=!!value;
+  if(changed&&reducedMotion){interruptEdge();if(settleT){clearTimeout(settleT);settleT=null;}animating=false;root.style.transition='none';apply(false);report_();}
+};
 function goTo(p,instant){
   clearStick();
   if(p<0&&page<=0){edge('start');return;}
@@ -299,9 +320,8 @@ function goTo(p,instant){
   p=Math.max(0,Math.min(maxPage(),p));
   if(p===page){apply(false);report_();return;}
   if(animating)return;
-  animating=true;page=p;posFrac=maxPage()>0?page/maxPage():0;
-  var reduce=false;try{reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;}catch(e){}
-  apply(!instant&&!reduce);settle();report_();
+  page=p;posFrac=maxPage()>0?page/maxPage():0;
+  animating=!instant&&motionOn();apply(animating);if(animating)settle();report_();
 }
 function relayout(){
   if(dirty)measure();
@@ -315,7 +335,7 @@ window.__folioRelayout=function(){dirty=true;relayout();};
 // full document reload (a reload would reseed the page from posFrac and flash). Just
 // updates ML/MR and re-measures at the new page width; posFrac holds the current page.
 window.__folioSetInsets=function(ml,mr){if(ml!=null)ML=ml;if(mr!=null)MR=mr;dirty=true;relayout();};
-window.__folioSeek=function(f){clearStick();if(DIAG)try{console.log('FOLIO-SEEK v='+f);}catch(e){}var v=Math.min(1,Math.max(0,f||0));posFrac=v;if(dirty)measure();page=Math.round(v*maxPage());apply(false);root.style.opacity='1';revealed=true;report_();};
+window.__folioSeek=function(f){clearStick();if(DIAG)try{console.log('FOLIO-SEEK v='+f);}catch(e){}var v=Math.min(1,Math.max(0,f||0));posFrac=v;if(dirty)measure();page=Math.round(v*maxPage());apply(false);report_();};
 // The iframe is never internally scrolled (the container scrolls), so an
 // element's content-space x is just its bounding-rect left.
 function absLeft(el){return el.getBoundingClientRect().left;}
@@ -347,7 +367,7 @@ function targetEl(t){
   if(!el){var pi=isH?parts[2]:parts[1];if(pi===undefined||pi==='')return null;var i=parseInt(pi,10);if(isNaN(i))return null;var ps=doc.querySelectorAll('p');if(!ps.length)return null;el=ps[Math.min(Math.max(0,i),ps.length-1)];}
   return el;
 }
-function land(el,target){if(dirty)measure();page=pageForEl(el);posFrac=maxPage()>0?page/maxPage():0;apply(false);root.style.opacity='1';revealed=true;setStick(el,target);report_();}
+function land(el,target){if(dirty)measure();page=pageForEl(el);posFrac=maxPage()>0?page/maxPage():0;apply(false);setStick(el,target);report_();}
 ${ReaderFindDom.js}
 window.__folioSeekTo=function(t){
   // The host scopes a windowed seek as "c:<chapterId>|<target>". A paged document holds
@@ -373,7 +393,7 @@ window.__folioSeekPara=function(i){window.__folioSeekTo('p:'+i);};
 window.__folioAnchorSave=function(){var lo=page*pitch(),i,el,r,l,w;var list=doc.querySelectorAll('p,div,section,blockquote,h1,h2,h3,img,figure');for(i=0;i<list.length;i++){el=list[i];r=el.getBoundingClientRect();w=r.width;l=r.left;
   // A block the column breaker fragmented across columns reports a UNION rect spanning the whole strip, so the chapter wrapper — first in document order — always "intersects" the current page at left 0, and restoring to it lands on page 1. Only a block that fits one page may anchor.
   if(w>0&&w<=pageW()+1&&l+w>lo+2&&l<lo+pageW()-2){el.setAttribute('data-folio-anchor','1');return 'a';}}return '';};
-window.__folioAnchorRestore=function(a){if(dirty)measure();var el=doc.querySelector('[data-folio-anchor="1"]');if(!el)return;el.removeAttribute('data-folio-anchor');page=pageForEl(el);posFrac=maxPage()>0?page/maxPage():0;apply(false);root.style.opacity='1';revealed=true;report_();};
+window.__folioAnchorRestore=function(a){if(dirty)measure();var el=doc.querySelector('[data-folio-anchor="1"]');if(!el)return;el.removeAttribute('data-folio-anchor');page=pageForEl(el);posFrac=maxPage()>0?page/maxPage():0;apply(false);report_();};
 window.__folioRestyle=function(fc,sc){
   var f=doc.getElementById('folio-fonts'),st=doc.getElementById('folio-reader-style');
   var fontsOn=!!(f&&fc&&f.textContent!==fc),styleOn=!!(st&&sc&&st.textContent!==sc);
@@ -411,8 +431,11 @@ doc.querySelectorAll('p,div,section,blockquote').forEach(function(el){if(!el.que
 // Gestures inside the iframe.
 window.addEventListener('wheel',function(e){e.preventDefault();var d=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;if(!animating)goTo(page+(d>0?1:-1));},{passive:false});
 doc.addEventListener('keydown',function(e){var k=e.key;if(k==='ArrowRight'||k==='PageDown'||k===' '||k==='ArrowDown'){e.preventDefault();goTo(page+1);}else if(k==='ArrowLeft'||k==='PageUp'||k==='ArrowUp'){e.preventDefault();goTo(page-1);}},true);
-var tX=0,tY=0,tT=0,tsX=0,dragging=false,dragMoved=false,startScroll=0,dragTargetX=0,dragRAF=0;
-doc.addEventListener('touchstart',function(e){var t=e.touches[0];tX=t.clientX;tY=t.clientY;tsX=t.screenX;tT=Date.now();
+var tX=0,tY=0,tT=0,tsX=0,dragging=false,dragMoved=false,startScroll=0;
+function cancelDrag(){if(dragging){dragging=false;dragMoved=false;apply(false);}}
+doc.addEventListener('touchcancel',cancelDrag,{passive:true});
+doc.addEventListener('touchstart',function(e){if(e.touches.length!==1){cancelDrag();return;}var t=e.touches[0];tX=t.clientX;tY=t.clientY;tsX=t.screenX;tT=Date.now();
+  interruptEdge();
   // A gesture that arrives mid-turn must take over, not be discarded: dropping it here used to
   // lose the drag origin, so the first swipe after a turn registered nothing at all. Settling
   // the animation to its target first means the strip follows the finger from where the page
@@ -435,7 +458,22 @@ doc.addEventListener('touchmove',function(e){if(!dragging)return;var t=e.touches
 // measured against what is actually on screen. Centre-tap is emitted from the
 // engine itself (like PageEngine); the host's native centre-tap detector stands
 // down in paged mode so the two cannot double-toggle.
-doc.addEventListener('touchend',function(e){var t=e.changedTouches[0];var dx=t.clientX-tX,dy=t.clientY-tY;var sdx=t.screenX-tsX;var ms=Date.now()-tT;var wasDrag=dragging&&dragMoved;dragging=false;if(dragRAF){cancelAnimationFrame(dragRAF);dragRAF=0;}if(wasDrag){var th=pageW()*0.18;var quick=ms<260&&Math.abs(sdx)>pageW()*0.06;if(sdx<=-th||(quick&&sdx<0)){goTo(page+1);}else if(sdx>=th||(quick&&sdx>0)){goTo(page-1);}else if(Math.abs(sdx)>24){animating=false;goTo(page+(sdx<0?1:-1));}else{animating=true;apply(true);settle();}return;}var moved=Math.hypot(dx,dy);var el=doc.elementFromPoint(t.clientX,t.clientY);var a=el&&el.closest?el.closest('a[href]'):null;if(a){var href=a.getAttribute('href')||'';if(href&&href.charAt(0)!=='#')report('folio-link:'+(++nonce)+':'+encodeURIComponent(href));return;}if(moved>24||ms>350)return;var w=pageW();var rel=t.clientX-page*pitch();if(DIAG)console.log('FOLIO-TAP cx='+Math.round(t.clientX)+' page='+page+' w='+Math.round(w)+' rel='+Math.round(rel)+' zone='+(rel>w*0.66?'next':(rel<w*0.33?'prev':'tap')));if(rel>w*0.66)goTo(page+1);else if(rel<w*0.33)goTo(page-1);else report('folio-tap:'+(++nonce));},{passive:true});
+doc.addEventListener('touchend',function(e){
+  if(!dragging)return;
+  var t=e.changedTouches[0],dx=t.clientX-tX,dy=t.clientY-tY,sdx=t.screenX-tsX,ms=Date.now()-tT;
+  dragging=false;
+  if(dragMoved){
+    var threshold=pageW()*0.18,quick=ms<260&&Math.abs(sdx)>pageW()*0.06;
+    if(Math.abs(sdx)>=threshold||quick)goTo(page+(sdx<0?1:-1));
+    else{animating=motionOn();apply(animating);if(animating)settle();}
+    return;
+  }
+  var el=doc.elementFromPoint(t.clientX,t.clientY),a=el&&el.closest?el.closest('a[href]'):null;
+  if(a){var href=a.getAttribute('href')||'';if(href&&href.charAt(0)!=='#')report('folio-link:'+(++nonce)+':'+encodeURIComponent(href));return;}
+  if(Math.hypot(dx,dy)>24||ms>350)return;
+  var w=pageW(),rel=t.clientX-page*pitch();
+  if(rel>w*0.66)goTo(page+1);else if(rel<w*0.33)goTo(page-1);else report('folio-tap:'+(++nonce));
+},{passive:true});
 doc.addEventListener('click',function(ev){var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;if(a){var h=a.getAttribute('href')||'';if(h&&h.charAt(0)!=='#')ev.preventDefault();}},true);
 window.addEventListener('resize',function(){dirty=true;relayout();});
 // The scroller has overflow:hidden and is only ever moved programmatically by

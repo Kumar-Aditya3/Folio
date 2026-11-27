@@ -5,16 +5,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -228,10 +225,9 @@ fun FolioSearchField(
     )
 }
 
-/** Shared search chrome for Books, Manga and Documents. The host owns expansion. */
+/** Search controls below the permanent format row. The host owns expansion. */
 @Composable
 internal fun LibrarySearchRail(
-    switch: (@Composable () -> Unit)?,
     query: String,
     onQueryChange: (String) -> Unit,
     placeholder: String,
@@ -247,46 +243,31 @@ internal fun LibrarySearchRail(
     val requester = remember { FocusRequester() }
     Column(modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // This field is subcomposed during measurement. Request focus from
-            // that composition, after its focus target has actually attached.
-            LaunchedEffect(Unit) {
-                withFrameNanos { }
-                requester.requestFocus()
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            requester.requestFocus()
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = FolioTokens.gutter),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f).testTag("library_search_field")) {
+                FolioSearchField(
+                    query = query,
+                    onQueryChange = onQueryChange,
+                    placeholder = placeholder,
+                    modifier = Modifier.fillMaxWidth().focusRequester(requester),
+                    enabled = enabled,
+                    scopeOptions = scopeOptions,
+                    scopeSelected = scopeSelected,
+                    onScopeSelect = onScopeSelect,
+                    onSubmit = onSubmit,
+                    // Search is already open; don't introduce another expanding entry.
+                    materialEntry = false,
+                )
             }
-            val inlineSwitch = maxWidth >= 600.dp
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = FolioTokens.gutter),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (inlineSwitch && switch != null) switch()
-                    Box(Modifier.weight(1f).testTag("library_search_field")) {
-                        FolioSearchField(
-                            query = query,
-                            onQueryChange = onQueryChange,
-                            placeholder = placeholder,
-                            modifier = Modifier.fillMaxWidth().focusRequester(requester),
-                            enabled = enabled,
-                            scopeOptions = scopeOptions,
-                            scopeSelected = scopeSelected,
-                            onScopeSelect = onScopeSelect,
-                            onSubmit = onSubmit,
-                            // Search is already open. A second expanding entry produces
-                            // nested pills and duplicate close buttons in material themes.
-                            materialEntry = false,
-                        )
-                    }
-                    IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search",
-                            tint = FolioTheme.colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                    }
-                }
-                if (!inlineSwitch && switch != null) {
-                    LazyRow(contentPadding = PaddingValues(horizontal = FolioTokens.gutter),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        item(key = "switch") { switch() }
-                    }
-                }
+            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search",
+                    tint = FolioTheme.colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
             }
         }
         if (!scopeSummary.isNullOrBlank()) {

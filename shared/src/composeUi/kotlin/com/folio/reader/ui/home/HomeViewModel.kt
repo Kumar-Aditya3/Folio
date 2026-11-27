@@ -21,6 +21,7 @@ import com.folio.reader.manga.MangaStatisticsRepository
 import com.folio.reader.manga.MangaUpdateRepository
 import com.folio.reader.model.Book
 import com.folio.reader.model.BookStatus
+import com.folio.reader.ui.book.hasReadingHistory
 import com.folio.reader.model.activityDateTime
 import com.folio.reader.model.ReadingSession
 import com.folio.reader.statistics.Scope
@@ -177,7 +178,8 @@ data class ReadingNowItem(
     /** Source web page for manga, when the backend can produce one. */
     val webUrl: String? = null,
     /** Last opened (books) or last read (manga) — the ranking key. */
-    val lastActivity: Instant = Instant.DISTANT_PAST
+    val lastActivity: Instant = Instant.DISTANT_PAST,
+    val hasStarted: Boolean = progress > 0f,
 )
 
 /** A manga match, or an explicitly labeled source pick when extensions were chosen manually. */
@@ -773,7 +775,8 @@ class HomeViewModel(
                         sessions
                     ),
                     coverPath = book.coverPath,
-                    lastActivity = book.lastOpenedAt ?: book.updatedAt
+                    lastActivity = book.lastOpenedAt ?: book.updatedAt,
+                    hasStarted = book.hasReadingHistory(),
                 )
             }
         val mangaRows = manga.map { item ->

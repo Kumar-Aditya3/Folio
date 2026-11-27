@@ -2,6 +2,7 @@ package com.folio.reader.ui.library
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -29,43 +31,126 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.folio.reader.importer.IncomingContentResult
+import com.folio.reader.importer.IncomingFileResult
+import com.folio.reader.importer.isAlreadyInLibrary
+import com.folio.reader.importer.isNewImport
+import com.folio.reader.ui.components.FolioActionButton
 import com.folio.reader.ui.components.FolioDialog
+import com.folio.reader.ui.components.FolioRule
+import com.folio.reader.ui.components.folioPaper
 import com.folio.reader.model.Collection
 import com.folio.reader.ui.theme.FolioTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/**
- * Post-import shelf picker: after a batch of books lands in the library (and on
- * Main), the reader can file the whole batch into one or more collections in
- * one move — the book counterpart of the prompt the manga library shows when a
- * title is added to the library.
- *
- * Main arrives pre-checked because that is where the imports already are;
- * unchecking it and saving another set moves the batch off Main, exactly the
- * way the per-book and bulk pickers behave.
- */
+@Composable
+fun ContentImportReceiptDialog(
+    files: List<IncomingFileResult>,
+    restoredProgress: Boolean,
+    onOpen: (IncomingContentResult) -> Unit,
+    onOrganize: (() -> Unit)?,
+    onDone: () -> Unit,
+) {
+    val groups = remember(files) {
+        listOf(
+            "Added" to files.filter { it.result.isNewImport },
+            "Already in library" to files.filter { it.result.isAlreadyInLibrary },
+            "Could not add" to files.filter { !it.result.isNewImport && !it.result.isAlreadyInLibrary },
+        ).filter { (_, rows) -> rows.isNotEmpty() }
+    }
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.widthIn(max = 500.dp).fillMaxWidth().heightIn(max = 620.dp).folioPaper()
+                    .semantics { paneTitle = "Import results" }.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Import results", Modifier.semantics { heading() },
+                    style = FolioTheme.typography.headlineSmall, color = FolioTheme.colors.onSurface)
+                if (restoredProgress) {
+                    Text("Reading progress restored from cloud.", style = FolioTheme.typography.bodySmall,
+                        color = FolioTheme.colors.onSurfaceVariant)
+                }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    groups.forEach { (label, rows) ->
+                        item {
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(label, Modifier.semantics { heading() }.weight(1f),
+                                    style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
+                                Text(rows.size.toString(), style = FolioTheme.typography.labelMedium,
+                                    color = FolioTheme.colors.onSurfaceVariant)
+                            }
+                        }
+                        items(rows) { file ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(file.filename, style = FolioTheme.typography.bodyMedium,
+                                        color = FolioTheme.colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    val detail = file.failureReason ?: file.libraryTitle?.takeUnless { it == file.filename }
+                                    detail?.let {
+                                        Text(it, style = FolioTheme.typography.bodySmall,
+                                            color = FolioTheme.colors.onSurfaceVariant)
+                                    }
+                                }
+                                if (file.libraryTitle != null) {
+                                    TextButton({ onOpen(file.result) }, Modifier.heightIn(min = 48.dp)
+                                        .semantics { contentDescription = "Open ${file.filename}" }) { Text("Open") }
+                                }
+                            }
+                        }
+                    }
+                }
+                FolioRule()
+                if (onOrganize != null) {
+                    TextButton(onOrganize, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Add books to collections") }
+                }
+                FolioActionButton(onDone, Modifier.fillMaxWidth()) { Text("Done") }
+            }
+        }
+    }
+}
+
+/** Optional shelf picker for books the current import actually added. */
 @Composable
 fun BookImportCollectionsDialog(
     bookCount: Int,
     collections: List<Collection>,
     onCreate: suspend (String) -> String?,
     onSave: suspend (Set<String>) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    addOnly: Boolean = false,
 ) {
     LibraryAssignmentDialog(
-        title = "Choose book collections",
+        title = if (addOnly) "Add to collections" else "Choose book collections",
         choices = collections.map { it.id to it.name },
-        initialSelected = collections.firstOrNull { it.id == Collection.MAIN_ID }
+        initialSelected = collections.firstOrNull { !addOnly && it.id == Collection.MAIN_ID }
             ?.let { setOf(it.id) } ?: emptySet(),
         kind = "collection",
-        description = if (bookCount == 1) "One book was added to Books. Choose its collections."
-            else "$bookCount books were added to Books. Choose their collections.",
+        description = when {
+            addOnly && bookCount == 1 -> "Add the new book to collections without removing any existing memberships."
+            addOnly -> "Add $bookCount new books to collections without removing any existing memberships."
+            bookCount == 1 -> "One book was added to Books. Choose its collections."
+            else -> "$bookCount books were added to Books. Choose their collections."
+        },
         onCreate = onCreate,
         onConfirm = onSave,
         onDismiss = onDismiss,
+        addOnly = addOnly,
     )
 }
 
@@ -80,6 +165,7 @@ internal fun LibraryAssignmentDialog(
     onConfirm: suspend (Set<String>) -> Unit,
     onDismiss: () -> Unit,
     description: String? = null,
+    addOnly: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf(initialSelected ?: emptySet()) }
@@ -188,7 +274,7 @@ internal fun LibraryAssignmentDialog(
                     Icon(Icons.Filled.Add, contentDescription = "Create $kind")
                 }
             }
-            if (initialized && selected.isEmpty()) {
+            if (initialized && selected.isEmpty() && !addOnly) {
                 Text(
                     "With none selected, the default shelf is used.",
                     style = MaterialTheme.typography.bodySmall,
@@ -209,9 +295,9 @@ internal fun LibraryAssignmentDialog(
             TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
             Spacer(Modifier.width(8.dp))
             TextButton(
-                enabled = initialized && !busy,
+                enabled = initialized && !busy && (!addOnly || selected.isNotEmpty()),
                 onClick = {
-                    if (initialized && !saving && !creating) {
+                    if (initialized && !saving && !creating && (!addOnly || selected.isNotEmpty())) {
                         saving = true
                         error = null
                         scope.launch {
@@ -229,7 +315,7 @@ internal fun LibraryAssignmentDialog(
                     }
                 },
             ) {
-                Text(if (saving) "Saving..." else "Confirm")
+                Text(if (saving) "Saving..." else if (addOnly) "Add" else "Confirm")
             }
         }
     }

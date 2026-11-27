@@ -199,7 +199,7 @@ fun folioFieldKindFor(packId: String): FolioFieldKind = FOLIO_FIELD_UNIFIED
 
 /**
  * The resolved background choice for a theme: either a specific animation family, or [Plain]
- * (static ramp, no Mirage shader). This is what the user-override layer yields.
+ * (static ramp, no shader or moving fallback). This is what the user-override layer yields.
  */
 sealed interface FolioFieldChoice {
     data class Animated(val kind: FolioFieldKind) : FolioFieldChoice
@@ -235,8 +235,8 @@ internal fun FolioFieldKind.materialBackground(): com.folio.reader.settings.Mate
  * - else the [FOLIO_FIELD_GLOBAL_KEY] -> the one global choice;
  * - [FOLIO_FIELD_PLAIN] -> [FolioFieldChoice.Plain];
  * - a valid [FolioFieldKind] name -> that family;
- * - anything else (stale / malformed token) -> safe fall-through to the designed default, so a bad
- *   persisted value can never blank the background.
+ * - no override or a stale token -> the designed default: Plain for Paper & ink, Dot Orbit for
+ *   the other packs. A valid explicit choice applies to either.
  *
  * Reading the pack key first is what makes the per-theme entries older builds wrote start working
  * again instead of being ignored — the picker has always accepted a `packId`, so this restores the
@@ -247,9 +247,9 @@ fun folioFieldChoiceFor(
     overrides: Map<String, String>,
 ): FolioFieldChoice {
     val token = overrides[packId] ?: overrides[FOLIO_FIELD_GLOBAL_KEY]
-        ?: return FolioFieldChoice.Animated(folioFieldKindFor(packId))
     if (token == FOLIO_FIELD_PLAIN) return FolioFieldChoice.Plain
     val kind = FolioFieldKind.entries.firstOrNull { it.name == token }
     return if (kind != null) FolioFieldChoice.Animated(kind)
+    else if (packId == ThemePack.PAPER_INK.id) FolioFieldChoice.Plain
     else FolioFieldChoice.Animated(folioFieldKindFor(packId))
 }

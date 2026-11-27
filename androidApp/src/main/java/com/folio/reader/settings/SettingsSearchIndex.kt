@@ -10,46 +10,71 @@ internal data class SettingsSearchEntry(
     val keywords: String,
 )
 
+// This is also the More table of contents: browsing and searching use the same labels and routes.
 internal val settingsSearchEntries = listOf(
-    SettingsSearchEntry("@sable", "Between chapters", "Reading", "Quick games, saved passages and journal", "bookmark between chapters sable mascot companion game games shelf lantern book balance reading desk nook journal leaderboard attempts"),
-    SettingsSearchEntry(FolioSettingsCategory.READING_SURFACES, "Widgets & notifications", "Reading", "Home-screen widgets and quiet reading reminders", "widget widgets notification notifications reminder daily goal home screen continue reading rhythm"),
+    SettingsSearchEntry("@quotes", "Saved passages", "Saved work", "Book highlights and comic notes", "quotes annotations saved passages manga comics page notes export highlighted text"),
+    SettingsSearchEntry("@revisit", "Revisit", "Saved work", "Reviews you scheduled and automatic kept markers", "revisit review later due now coming up tomorrow reminders bookmarks notes return"),
+    SettingsSearchEntry("@tags", "Tags", "Saved work", "Labels for books and highlights", "tag labels library collections categories organise organize"),
+    SettingsSearchEntry(FolioSettingsCategory.NARRATION, "Narration", "Reading", "Download an offline English voice and listen", "tts text to speech audiobook audio voice narration listen download phonon sleep timer speed follow text"),
+    SettingsSearchEntry(FolioSettingsCategory.DEFAULTS, "Reader defaults", "Reading", "How a new book or comic opens", "default book manga comics reader mode rtl ltr webtoon page opening start"),
     SettingsSearchEntry(FolioSettingsCategory.TEXT_AND_PAGE, "Text & page", "Reading", "Typeface, measure, alignment, hyphenation", "font fonts size weight line paragraph spacing margins layout scroll paginated formatting original hybrid normalized justify serif"),
-    SettingsSearchEntry(FolioSettingsCategory.TRANSPARENCY, "Transparency", "Appearance", "Bars, cards, reader controls and widgets", "opacity transparent translucent glass material reader panels metallic sheen vividness vibrancy blur widget widgets home screen wallpaper"),
-    SettingsSearchEntry(FolioSettingsCategory.THEMES, "Themes", "Appearance", "Theme packs, optical materials and typefaces", "colors colours dark light palette typeface font pairing appearance classic charcoal paper ember forest midnight ocean abyss editorial crimson blush vaporwave acid rave synthwave porcelain cobalt linen copper reading desk home hero revolving optical materials workbench crystal ink smoked brass opal jade plum blue refraction diffusion clarity shapes reflections chapter lens glass dye tint depth finish"),
-    SettingsSearchEntry(FolioSettingsCategory.DISCOVER, "Discover", "Manga", "Based on your reading, selected extensions, or hidden", "home recommendations creators genres sources extensions whitelist allowlist choose hide disable remove selected"),
     SettingsSearchEntry(FolioSettingsCategory.READING, "Reader behavior", "Reading", "Chapter title, progress, clock, brightness", "reader controls navigation gestures screen brightness keep awake chapter progress clock eye protection editorial"),
-    SettingsSearchEntry(FolioSettingsCategory.NARRATION, "Narration", "Reading", "Offline English voice and listening", "tts text speech audio voice narration listen download phonon sleep timer"),
-    SettingsSearchEntry(FolioSettingsCategory.DEFAULTS, "Reader defaults", "Reading", "What a new book or manga starts with", "default book manga reader mode rtl ltr webtoon page opening start"),
     SettingsSearchEntry(FolioSettingsCategory.DOCUMENTS, "Documents", "Reading", "How PDFs and Word files are shown", "pdf word docx html txt document reader text page default"),
+    SettingsSearchEntry(FolioSettingsCategory.THEMES, "Themes", "Appearance", "Theme packs, optical materials and typefaces", "colors colours dark light palette typeface font pairing appearance classic charcoal paper ember forest midnight ocean abyss editorial crimson blush vaporwave acid rave synthwave porcelain cobalt linen copper reading desk home hero revolving optical materials material studio workbench crystal ink smoked brass opal jade plum blue refraction diffusion clarity shapes reflections chapter lens glass dye tint depth finish"),
+    SettingsSearchEntry(FolioSettingsCategory.TRANSPARENCY, "Materials & motion", "Appearance", "Matte, controls-only glass, full glass and reduced motion", "transparency opacity transparent translucent off glass material reader panels metallic sheen vividness vibrancy blur widget widgets home screen wallpaper calm"),
+    SettingsSearchEntry(FolioSettingsCategory.ANIMATIONS, "Background & animation", "Appearance", "Choose a background or fine-tune motion", "animations speed field movement accessibility window shadows fluted glass embossed paper chladni patterns prismatic light glass caustics interference arcs eclipse"),
     SettingsSearchEntry(FolioSettingsCategory.CUSTOM_THEME, "Custom theme", "Appearance", "Author your own palette and gradient", "custom colours colors palette gradient background"),
-    SettingsSearchEntry(FolioSettingsCategory.ANIMATIONS, "Animations", "Appearance", "How much the app and the background move", "motion animation reduce reduced speed field movement background accessibility window shadows fluted glass embossed paper chladni patterns prismatic light glass caustics interference arcs eclipse"),
+    SettingsSearchEntry(FolioSettingsCategory.READING_SURFACES, "Widgets & notifications", "On this device", "Home-screen widgets, hide titles and covers, and reading reminders", "widget widgets notification notifications reminder daily goal home screen continue reading rhythm privacy discreet hidden book cover title art no wallpaper blur"),
+    SettingsSearchEntry(FolioSettingsCategory.STATS, "Exclusions", "Library tools", "Keep titles and their passages out of Stats, and titles out of Home", "stats statistics exclude excluded hidden hide manga comics books source extension category recommendations"),
+    SettingsSearchEntry(FolioSettingsCategory.LIBRARY_SCAN, "Library scanning", "Library tools", "Import ebooks and documents automatically", "scan folder device import automatic files storage ebook epub pdf docx"),
+    SettingsSearchEntry(FolioSettingsCategory.SEMANTIC_SEARCH, "Semantic search", "Library tools", "Find passages by meaning, on this device", "semantic search model index download echoes ai offline meaning"),
+    SettingsSearchEntry(FolioSettingsCategory.DISCOVER, "Discover", "Comics", "Based on your reading, selected extensions, or hidden", "manga home recommendations creators genres sources extensions whitelist allowlist choose hide disable remove selected"),
+    SettingsSearchEntry(FolioSettingsCategory.MANGA, "Comic updates", "Comics", "Background chapter checks and chapter alerts", "manga notifications updates background check schedule chapters digest"),
+    SettingsSearchEntry("@extensions", "Extensions", "Comics", "Browse and manage comic sources", "manga extension source install uninstall repository repos trust browse"),
+    SettingsSearchEntry("@downloads", "Downloads", "Comics", "Downloaded chapters and storage", "manga downloads offline queue chapters files cache"),
+    SettingsSearchEntry("@history", "History", "Comics", "Recently read chapters", "history recent manga chapters reading"),
     SettingsSearchEntry(FolioSettingsCategory.CLOUD_SYNC, "Cloud sync", "Sync & backup", "Firebase project and sync preferences", "cloud sync firebase account credentials devices project login"),
     SettingsSearchEntry(FolioSettingsCategory.ADVANCED, "Backup & data", "Sync & backup", "Backups, annotation export, storage", "backup restore export import annotations data reset"),
     SettingsSearchEntry(FolioSettingsCategory.STORAGE, "Storage", "Sync & backup", "What's using space, by category", "disk space cache size storage download files"),
-    SettingsSearchEntry(FolioSettingsCategory.STATS, "Exclusions", "Library tools", "Keep titles out of Stats and Home", "stats statistics exclude excluded hidden manga books source extension category recommendations"),
-    SettingsSearchEntry(FolioSettingsCategory.LIBRARY_SCAN, "Library scanning", "Library tools", "Import ebooks and documents automatically", "scan folder device import automatic files storage ebook epub pdf docx"),
-    SettingsSearchEntry(FolioSettingsCategory.SEMANTIC_SEARCH, "Semantic search", "Library tools", "Find passages by meaning, on this device", "semantic search model index download echoes ai offline meaning"),
-    SettingsSearchEntry(FolioSettingsCategory.MANGA, "Manga updates", "Manga", "Background chapter checks", "manga notifications updates background check schedule chapters"),
-    SettingsSearchEntry("@tags", "Tags", "Library tools", "Organise books with tags", "tag labels library collections categories organise organize"),
-    SettingsSearchEntry("@quotes", "Quotes", "Library tools", "Saved passages across books", "quote highlights annotations saved passages export"),
-    SettingsSearchEntry("@revisit", "Revisit", "Library tools", "Books worth returning to", "revisit review notes bookmarks finished return"),
-    SettingsSearchEntry("@extensions", "Extensions", "Manga", "Browse and manage manga sources", "extension source install uninstall repository repos trust browse"),
-    SettingsSearchEntry("@downloads", "Downloads", "Manga", "Downloaded chapters and storage", "downloads offline queue chapters files cache"),
-    SettingsSearchEntry("@history", "History", "Manga", "Recently read chapters", "history recent manga chapters reading"),
+    SettingsSearchEntry("@sable", "Between chapters", "Optional", "Open Sable for a game or a journal break", "sable mascot companion game games reading nook journal leaderboard"),
 )
 
+private val marks = Regex("\\p{M}+")
+private val separators = Regex("[^\\p{L}\\p{N}]+")
 private fun String.searchForm(): String = Normalizer.normalize(lowercase(), Normalizer.Form.NFD)
-    .replace(Regex("\\p{M}+"), "").replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    .replace(marks, "").replace(separators, " ").trim()
 
-/** Every token must match. Titles outrank incidental keywords; ties preserve the curated order. */
+/** Every word must match; a name or action phrase outranks an incidental prefix. */
 internal fun searchSettings(query: String): List<SettingsSearchEntry> {
-    val tokens = query.searchForm().split(Regex("\\s+")).filter { it.isNotBlank() }
-    if (tokens.isEmpty()) return settingsSearchEntries.take(8)
+    val phrase = query.searchForm()
+    if (phrase.isEmpty()) return settingsSearchEntries.take(8)
+    val tokens = phrase.split(' ')
     return settingsSearchEntries.mapIndexedNotNull { index, entry ->
         val title = entry.title.searchForm()
-        val body = "${entry.title} ${entry.section} ${entry.summary} ${entry.keywords}".searchForm()
-        if (tokens.any { it !in body }) null else Triple(entry,
-            tokens.sumOf { if (title.startsWith(it)) 12 else if (it in title) 6 else 1 }, index)
+        val summary = entry.summary.searchForm()
+        val keywords = entry.keywords.searchForm()
+        val titleWords = title.split(' ')
+        val summaryWords = summary.split(' ')
+        val otherWords = (entry.section.searchForm() + " " + keywords).split(' ')
+        val weights = tokens.map { token ->
+            when {
+                token in titleWords -> 12
+                titleWords.any { it.startsWith(token) } -> 8
+                token in summaryWords -> 5
+                token in otherWords -> 3
+                summaryWords.any { it.startsWith(token) } -> 2
+                otherWords.any { it.startsWith(token) } -> 1
+                else -> 0
+            }
+        }
+        val phraseBonus = when {
+            title == phrase -> 24
+            " $phrase " in " $title " -> 12
+            " $phrase " in " $summary " -> 6
+            " $phrase " in " $keywords " -> 3
+            else -> 0
+        }
+        if (0 in weights) null else Triple(entry, weights.sum() + phraseBonus, index)
     }.sortedWith(compareByDescending<Triple<SettingsSearchEntry, Int, Int>> { it.second }.thenBy { it.third })
         .map { it.first }
 }

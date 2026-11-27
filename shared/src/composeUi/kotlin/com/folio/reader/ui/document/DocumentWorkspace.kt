@@ -1,5 +1,6 @@
 package com.folio.reader.ui.document
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +34,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +65,7 @@ internal fun DocumentReaderWorkspace(
     onOpenFullSettings: () -> Unit, globalSettings: ReaderSettings,
     onMode: (DocumentReaderMode) -> Unit, onRotate: () -> Unit, onResetZoom: () -> Unit,
     layout: ReaderWorkspaceLayout? = null,
+    fixedPageThumbnail: ((Int) -> ImageBitmap?)? = null,
 ) {
     ReaderWorkspace(active, documentReaderTools, state.document?.title.orEmpty(),
         onSelect = { onCancelPreview(); onSelect(it) },
@@ -70,8 +75,8 @@ internal fun DocumentReaderWorkspace(
             com.folio.reader.ui.components.FolioBackHandler { onCancelPreview() }
             DocumentPreviewPanel(preview, onReadHere = onReadHere, onCancel = onCancelPreview)
         } else when (tool) {
-            ReaderTool.Pages -> DocumentPagesPanel(state, onPreviewProgress)
-            ReaderTool.Saved -> DocumentBookmarksPanel(state, onPreviewBookmark, onRemoveBookmark)
+            ReaderTool.Pages -> DocumentPagesPanel(state, onPreviewProgress, fixedPageThumbnail)
+            ReaderTool.Saved -> DocumentBookmarksPanel(state, onPreviewBookmark, onRemoveBookmark, fixedPageThumbnail)
             ReaderTool.Settings -> if (state.document?.format == DocumentFormat.PDF) {
                 DocumentPdfControlsPanel(state, onMode, onRotate, onResetZoom)
             } else DocumentSettingsPanel(settings, onSettingsChange, onDismiss, onOpenFullSettings,
@@ -82,7 +87,11 @@ internal fun DocumentReaderWorkspace(
 }
 
 @Composable
-internal fun DocumentPagesPanel(state: DocumentReaderState, onPreview: (Float) -> Unit) {
+internal fun DocumentPagesPanel(
+    state: DocumentReaderState,
+    onPreview: (Float) -> Unit,
+    fixedPageThumbnail: ((Int) -> ImageBitmap?)? = null,
+) {
     val pdf = state.document?.format == DocumentFormat.PDF
     val count = if (pdf) state.pageCount.takeIf { it > 0 } ?: state.document?.pageCount ?: 0
         else state.reflowableLocationCount.coerceIn(5, 25)
@@ -90,8 +99,11 @@ internal fun DocumentPagesPanel(state: DocumentReaderState, onPreview: (Float) -
         else (state.normalizedProgress * (count - 1)).roundToInt().coerceIn(0, count - 1)
     val grid = rememberLazyGridState(initialFirstVisibleItemIndex = current)
     Column(Modifier.fillMaxSize()) {
-        Text(if (pdf) "$count pages. Choose a page to preview its location."
-            else "Reading locations. Choose one to preview text from this document.",
+        Text(when {
+            !pdf -> "Reading locations. Choose one to preview text from this document."
+            fixedPageThumbnail != null -> "$count pages. Open any page. A thumbnail lets you preview it first."
+            else -> "$count pages. Choose a page to preview its location."
+        },
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
         LazyVerticalGrid(GridCells.Adaptive(96.dp), state = grid, modifier = Modifier.weight(1f),
@@ -109,7 +121,12 @@ internal fun DocumentPagesPanel(state: DocumentReaderState, onPreview: (Float) -
                         style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically) {
-                        ReaderLocationLabel(if (index == current) "Here" else if (pdf) "Preview" else "Location")
+                        ReaderLocationLabel(when {
+                            index == current -> "Here"
+                            !pdf -> "Location"
+                            fixedPageThumbnail != null && fixedPageThumbnail(index) == null -> "Read page"
+                            else -> "Preview"
+                        })
                         if (marked) Icon(Icons.Filled.Bookmark, "Bookmarked", Modifier.size(16.dp), FolioTheme.colors.primary)
                     }
                 }
@@ -123,18 +140,21 @@ internal fun DocumentBookmarksPanel(
     state: DocumentReaderState,
     onPreview: (DocumentBookmark) -> Unit,
     onRemove: (String) -> Unit,
+    fixedPageThumbnail: ((Int) -> ImageBitmap?)? = null,
 ) {
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + readerImeBottomPadding())) {
         item {
             Text(if (state.bookmarks.isEmpty()) "No bookmarks yet. Use the bookmark action to keep your reading location."
+                else if (fixedPageThumbnail != null) "Open a bookmarked page. Return takes you back to where you were."
                 else "Bookmarks in this document. Preview a location before reading there.",
                 style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
             Text("Document highlights and notes are not available.", style = FolioTheme.typography.bodySmall,
                 color = FolioTheme.colors.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         }
         items(state.bookmarks, key = { it.id }) { bookmark ->
-            val label = bookmark.label ?: when (val locator = bookmark.locator) {
+            val locator = bookmark.locator
+            val label = bookmark.label ?: when (locator) {
                 is DocumentLocator.FixedPage -> "Page ${locator.pageIndex + 1}"
                 is DocumentLocator.Reflowable -> if (reflowableLocatorFraction(locator) != null || reflowableChunkIndex(locator.sectionId) != null) {
                     val progress = reflowableLocatorProgress(locator, state.reflowableLocationCount, state.normalizedProgress)
@@ -146,7 +166,9 @@ internal fun DocumentBookmarksPanel(
                     .padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(label, style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    ReaderLocationLabel("Preview bookmark")
+                    val direct = locator is DocumentLocator.FixedPage && fixedPageThumbnail != null &&
+                        fixedPageThumbnail(locator.pageIndex) == null
+                    ReaderLocationLabel(if (direct) "Read bookmark" else "Preview bookmark")
                 }
                 IconButton(onClick = { onRemove(bookmark.id) }) {
                     Icon(Icons.Filled.DeleteOutline, "Remove bookmark", tint = FolioTheme.colors.onSurfaceVariant)
@@ -166,6 +188,9 @@ internal fun DocumentPreviewPanel(preview: DocumentNavigationPreview, onReadHere
             if (preview.target.locator is DocumentLocator.Reflowable) {
                 Text(if (preview.loading) "Loading this passage..." else preview.excerpt ?: "No text excerpt is available at this location.",
                     style = FolioTheme.typography.bodyLarge, color = FolioTheme.colors.onSurface)
+            } else if (preview.thumbnail != null) {
+                Image(preview.thumbnail, "${preview.label} thumbnail", Modifier.fillMaxWidth().height(220.dp),
+                    contentScale = ContentScale.Fit)
             } else {
                 Text("Pages are rendered only when you read them. This preview uses the real page location.",
                     style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)

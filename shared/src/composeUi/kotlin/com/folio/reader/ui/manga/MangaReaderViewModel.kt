@@ -18,6 +18,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -168,10 +169,12 @@ class MangaReaderViewModel(
     private fun readerModeKey(mangaId: String) = "$KEY_MANGA_READER_DEFAULT_MODE.$mangaId"
 
     fun toggleBookmark() {
+        val current = chapter.value ?: return
         scope.launch {
-            val c = chapter.value ?: return@launch
-            chapterRepo.setBookmarked(c.id, !c.bookmarked)
-            chapter.value = chapterRepo.getChapter(c.id)
+            chapterRepo.setBookmarked(current.id, !current.bookmarked)
+            val updated = chapterRepo.getChapter(current.id) ?: return@launch
+            allChapters.update { chapters -> chapters.map { if (it.id == current.id) updated else it } }
+            chapter.update { if (it?.id == current.id) updated else it }
         }
     }
 
@@ -534,6 +537,7 @@ class MangaReaderViewModel(
     }
 
     fun onPageChanged(index: Int) {
+        if (loading.value) return
         val slot = slotForIndex(index) ?: return
         val changed = currentIndex.value != index
         currentIndex.value = index
@@ -546,7 +550,7 @@ class MangaReaderViewModel(
         }
         lastSlotIdx = slotIdx
         if (chapter.value?.id != slot.chapter.id) {
-            chapter.value = slot.chapter
+            chapter.value = allChapters.value.firstOrNull { it.id == slot.chapter.id } ?: slot.chapter
             scope.launch {
                 val m = manga.value
                 historyRepo.record(

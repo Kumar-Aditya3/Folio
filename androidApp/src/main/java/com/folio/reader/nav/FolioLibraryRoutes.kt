@@ -55,7 +55,11 @@ import com.folio.reader.ui.theme.FolioSection
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.folioBarTopInset
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * §5.4: Home is a purpose-built surface — daily goal ring, continue reading,
@@ -119,22 +123,48 @@ fun HomeRoute(navModel: FolioNavModelImpl) {
             // from app start (FolioNavModelImpl.homeState) — the skeleton used
             // to re-run on every visit because the route rebuilt the VM.
             val state by navModel.homeState.collectAsState()
+            val hasDocuments by remember(graph) {
+                graph.documentRepository.observeDocuments()
+                    .map { it.isNotEmpty() }.distinctUntilChanged().catch { emit(false) }
+            }.collectAsState(initial = null)
+            val waitingForInventory = !state.hasBooks && !state.hasManga && state.readingNow.isEmpty() && hasDocuments == null
             HomeScreen(
-                state = state,
+                state = if (waitingForInventory) state.copy(loaded = false) else state,
                 topInset = folioBarTopInset(),
-                onOpenBook = { navController.navigate(FolioDestination.reader(it)) },
+                hasLibraryTab = true,
+                hasDocuments = hasDocuments == true,
+                onStartBook = { navController.navigate(FolioDestination.reader(it, spine = 0, fractionMille = 0)) { launchSingleTop = true } },
+                onOpenBook = { navController.navigate(FolioDestination.reader(it)) { launchSingleTop = true } },
                 onOpenReview = { navController.navigate(FolioDestination.reader(it)) },
-                onOpenBookDetail = { navController.navigate(FolioDestination.bookDetail(it)) },
-                onImportClick = { navModel.callbacks.onImportEpubs() },
+                onOpenBookDetail = { id ->
+                    navModel.libraryBooks.value.firstOrNull { it.id == id }?.let(com.folio.reader.ui.book.BookHandoff::offer)
+                    navController.navigate(FolioDestination.bookDetail(id)) { launchSingleTop = true }
+                },
+                onImportClick = { navModel.callbacks.onImportContent() },
                 onOpenStats = { navController.goToTopLevelTab(FolioRoutes.STATS) },
-                onOpenLibrary = { navController.goToTopLevelTab(FolioRoutes.LIBRARY) },
+                onOpenDocuments = {
+                    navModel.libraryMode = LibraryMode.DOCUMENTS
+                    navModel.libraryModeLoaded = true
+                    navController.goToTopLevelTab(FolioRoutes.LIBRARY)
+                },
                 onOpenExclusions = {
                     navController.navigate(FolioDestination.settings(com.folio.reader.settings.FolioSettingsCategory.STATS))
                 },
                 mangaBackend = graph.mangaBackend,
                 onOpenMangaDetail = { navController.navigate(FolioDestination.mangaDetail(it)) },
                 onOpenMangaReader = { mangaId, chapterId ->
-                    navController.navigate(FolioDestination.mangaReader(mangaId, chapterId))
+                    scope.launch {
+                        val chapter = withContext(Dispatchers.IO) {
+                            runCatching { graph.mangaChapterRepository.getChapter(chapterId) }.getOrNull()
+                        }
+                        if (navController.currentDestination?.route == FolioRoutes.HOME) {
+                            navController.navigate(if (chapter?.mangaId == mangaId) {
+                                FolioDestination.mangaReader(mangaId, chapter.id)
+                            } else {
+                                FolioDestination.mangaDetail(mangaId)
+                            })
+                        }
+                    }
                 },
                 onOpenSourceWeb = { url ->
                     runCatching {
@@ -201,6 +231,7 @@ fun LibraryRoute(
     var mangaRemovalIds by remember { mutableStateOf<Set<String>?>(null) }
     var deleteMangaDownloads by remember { mutableStateOf(false) }
     var clearMangaSelectionAfterRemoval by remember { mutableStateOf(false) }
+    var sharedViewLoaded by remember(navModel) { mutableStateOf(false) }
 
     // Persist the selected Library mode across launches (same raw key as pre-nav).
     LaunchedEffect(Unit) {
@@ -218,14 +249,15 @@ fun LibraryRoute(
             }
         }
         navModel.libraryModeLoaded = true
+        sharedViewLoaded = true
     }
     LaunchedEffect(navModel.libraryMode, navModel.libraryModeLoaded) {
         if (navModel.libraryModeLoaded) {
             runCatching { graph.settingsRepository.setRaw("library.mode", navModel.libraryMode.name) }
         }
     }
-    LaunchedEffect(navModel.sharedViewIndex, navModel.libraryModeLoaded) {
-        if (navModel.libraryModeLoaded) {
+    LaunchedEffect(navModel.sharedViewIndex, sharedViewLoaded) {
+        if (sharedViewLoaded) {
             runCatching { graph.settingsRepository.setRaw("library.viewMode", navModel.sharedViewIndex.toString()) }
         }
     }
@@ -301,7 +333,10 @@ fun LibraryRoute(
         syncState = navModel.collectSyncState(),
         onSyncNow = { graph.syncEngine?.triggerSync(immediate = true) },
         libraryMode = navModel.libraryMode,
-        onLibraryModeChange = { navModel.libraryMode = it },
+        onLibraryModeChange = {
+            navModel.libraryMode = it
+            navModel.libraryModeLoaded = true
+        },
         mangaLibraryViewModel = navModel.mangaLibVM,
         mangaExtensionsAvailable = graph.mangaBackend.supportsExtensions,
         onMangaBrowseClick = onOpenMangaBrowse,
@@ -359,7 +394,7 @@ fun LibraryRoute(
                 deleteMangaDownloads = false
                 clearMangaSelectionAfterRemoval = false
             },
-            title = "Remove manga?",
+            title = "Remove comic?",
         ) {
             Row(
                 modifier = Modifier
@@ -480,6 +515,7 @@ fun StatsRoute(
                     onOpenExclusions = {
                         navController.navigate(FolioDestination.settings(com.folio.reader.settings.FolioSettingsCategory.STATS))
                     },
+                    onOpenLibrary = { navController.goToTopLevelTab(FolioRoutes.LIBRARY) },
                     onOpenQuote = { q ->
                         navController.navigate(
                             FolioDestination.reader(q.bookId, q.spineIndex, null, q.highlightId)

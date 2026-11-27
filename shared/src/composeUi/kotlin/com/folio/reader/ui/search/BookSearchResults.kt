@@ -41,6 +41,8 @@ import com.folio.reader.ui.components.EmptyState
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.LocalFolioBarInset
+import com.folio.reader.ui.library.LocalLibraryCategoryReveal
+import com.folio.reader.ui.library.libraryBodyStartGutter
 import com.folio.reader.ui.theme.LocalFolioTopInset
 
 /**
@@ -142,6 +144,27 @@ fun BookSearchResultsList(
     var expandedKey by (expandedKeyState ?: localExpandedKey)
     val hasResults = titleMatches.isNotEmpty() || results.isNotEmpty() || annotationResults.isNotEmpty()
     val pending = searching || (query.isNotBlank() && (resultQuery != query || resultScope != scope))
+    val gutter = FolioTokens.gutter
+    val start = libraryBodyStartGutter(gutter)
+    val notice = "Meaning search is unavailable. Showing Words results. Check the model and index in Settings."
+    val message = bookSearchEmptyMessage(query, scope, pending, hasResults, noStrongMatch, failure, resultMode)
+    if (LocalLibraryCategoryReveal.current != null && !hasResults) {
+        Column(modifier.fillMaxSize().padding(bottom = LocalFolioBarInset.current)) {
+            if (!pending && semanticUnavailable) {
+                Text(notice, Modifier.padding(start = start, end = gutter).padding(vertical = 12.dp),
+                    style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+            }
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                if (message != null) {
+                    EmptyState(icon = Icons.Filled.Search, headline = message.first, body = message.second)
+                } else {
+                    Text("Searching ${scope.label.lowercase()}...", Modifier.padding(horizontal = gutter),
+                        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                }
+            }
+        }
+        return
+    }
     LazyColumn(
         state = listState,
         modifier = modifier,
@@ -156,15 +179,15 @@ fun BookSearchResultsList(
                     if (hasResults) "Showing ${resultScope.label.lowercase()} for \"$resultQuery\". " +
                         "Updating results..."
                     else "Searching ${scope.label.lowercase()}...",
-                    Modifier.padding(horizontal = FolioTokens.gutter, vertical = 12.dp),
+                    Modifier.padding(start = start, end = gutter, top = 12.dp, bottom = 12.dp),
                     style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
                 )
             }
         }
         if (!pending && semanticUnavailable) {
             item(key = "search:unavailable") {
-                Text("Meaning search is unavailable. Showing Words results. Check the model and index in Settings.",
-                    Modifier.padding(horizontal = FolioTokens.gutter, vertical = 12.dp),
+                Text(notice,
+                    Modifier.padding(start = start, end = gutter, top = 12.dp, bottom = 12.dp),
                     style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
             }
         }
@@ -190,7 +213,7 @@ fun BookSearchResultsList(
                             "Titles & authors",
                             style = FolioTheme.typography.titleSmall,
                             color = FolioTheme.colors.secondary,
-                            modifier = Modifier.padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space3)
+                            modifier = Modifier.padding(start = start, end = gutter).padding(vertical = FolioTokens.space3)
                         )
                     }
                     items(titleMatches, key = { "title:${it.id}" }) { book ->
@@ -205,7 +228,7 @@ fun BookSearchResultsList(
                             "Book passages",
                             style = FolioTheme.typography.titleSmall,
                             color = FolioTheme.colors.secondary,
-                            modifier = Modifier.padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space3)
+                            modifier = Modifier.padding(start = start, end = gutter).padding(vertical = FolioTokens.space3)
                         )
                     }
                     items(results, key = { "hit:${it.book.id}:${it.chapterId ?: it.spineIndex}:${it.sourceId.orEmpty()}" }) { hit ->
@@ -227,7 +250,7 @@ fun BookSearchResultsList(
                                 "${section.label} matches",
                                 style = FolioTheme.typography.titleSmall,
                                 color = FolioTheme.colors.secondary,
-                                modifier = Modifier.padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space3)
+                                modifier = Modifier.padding(start = start, end = gutter).padding(vertical = FolioTokens.space3)
                             )
                         }
                         items(
@@ -245,7 +268,6 @@ fun BookSearchResultsList(
                 }
             }
         }
-        val message = bookSearchEmptyMessage(query, scope, pending, hasResults, noStrongMatch, failure, resultMode)
         if (message != null) {
             item(key = "head:empty") {
                 EmptyState(
@@ -276,7 +298,8 @@ internal fun bookSearchEmptyMessage(
 @Composable
 private fun SearchSourceRow(book: Book, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick)
-        .padding(horizontal = FolioTokens.gutter, vertical = 12.dp),
+        .padding(start = libraryBodyStartGutter(FolioTokens.gutter), end = FolioTokens.gutter)
+        .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         FolioCoverPlate(book.coverPath, book.title, book.displayAuthor, width = 42.dp, small = true, suppressFallbackText = true)
@@ -293,7 +316,8 @@ private fun SearchSourceRow(book: Book, onClick: () -> Unit) {
 internal fun SearchPassage(book: Book, chapter: String, snippet: String, expanded: Boolean,
     onExpand: () -> Unit, onOpen: () -> Unit, actionLabel: String = "Open chapter", query: String = "") {
     val accent = FolioTheme.colors.accentAnnotation
-    FolioPaperSheet(Modifier.padding(horizontal = FolioTokens.gutter, vertical = 6.dp), accent, layered = false) {
+    FolioPaperSheet(Modifier.padding(start = libraryBodyStartGutter(FolioTokens.gutter), end = FolioTokens.gutter)
+        .padding(vertical = 6.dp), accent, layered = false) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onExpand),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FolioCoverPlate(book.coverPath, book.title, book.displayAuthor, width = 32.dp, small = true, suppressFallbackText = true)

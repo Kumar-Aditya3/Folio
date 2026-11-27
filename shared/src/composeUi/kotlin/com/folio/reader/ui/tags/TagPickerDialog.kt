@@ -1,7 +1,6 @@
 package com.folio.reader.ui.tags
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.width
@@ -54,7 +53,7 @@ internal fun TagPickerDialog(
     ) {
             if (tags.isEmpty()) {
                 Text(
-                    text = "No tags yet — create them in More → Tags.",
+                    text = "No tags yet. Create one in More, under Saved work.",
                     style = FolioTheme.typography.bodyMedium,
                     color = FolioTheme.colors.onSurfaceVariant
                 )
@@ -64,6 +63,7 @@ internal fun TagPickerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .toggleable(value = tag.id in selected, role = Role.Checkbox) {
                                     selected =
                                         if (tag.id in selected) selected - tag.id else selected + tag.id
@@ -103,7 +103,7 @@ internal fun TagPickerDialog(
         ) {
             TextButton(onClick = onDismiss) { Text("Cancel") }
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick = { onSave(selected) }) { Text("Save") }
+            TextButton(onClick = { onSave(selected) }, enabled = selected != assignedTagIds) { Text("Save tags") }
         }
     }
 }

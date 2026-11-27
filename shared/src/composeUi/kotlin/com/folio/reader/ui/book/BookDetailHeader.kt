@@ -85,6 +85,7 @@ internal fun BookHeaderSection(
      * inventing one — see [remainingTimeCaption].
      */
     sessions: List<ReadingSession> = emptyList(),
+    savedPlace: BookSavedPlace? = null,
 ) {
     val colors = FolioTheme.colors
     androidx.compose.runtime.LaunchedEffect(book.id) { com.folio.reader.ui.theme.FolioFieldScene.select("book:${book.id}") }
@@ -109,19 +110,23 @@ internal fun BookHeaderSection(
                                 book.normalizedProgress.toFloat(), Modifier.align(Alignment.CenterEnd)) })
                     }
                     val identity: @Composable () -> Unit = {
-                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             FolioEyebrow(when {
+                                !book.hasReadingHistory() -> "In your library"
                                 book.normalizedProgress >= .999 -> "Finished"
-                                book.normalizedProgress > 0.0 -> "Reading"
-                                else -> "In your library"
+                                else -> "Reading"
                             }, accent = colors.primary)
-                            Text(book.title, style = FolioTheme.typography.headlineMedium, color = colors.onSurface,
-                                modifier = Modifier.sharedTextOrNoop(FolioSharedKeys.bookTitle(book.id)))
-                            book.subtitle?.takeIf { it.isNotBlank() }?.let {
-                                Text(it, style = FolioTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(book.title, style = FolioTheme.typography.headlineMedium, color = colors.onSurface,
+                                    modifier = Modifier.sharedTextOrNoop(FolioSharedKeys.bookTitle(book.id)))
+                                book.subtitle?.takeIf { it.isNotBlank() }?.let {
+                                    Text(it, style = FolioTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                                }
+                                if (book.displayAuthor.isNotBlank()) {
+                                    Text(book.displayAuthor, style = FolioTheme.typography.titleSmall, color = colors.onSurfaceVariant,
+                                        modifier = Modifier.sharedTextOrNoop(FolioSharedKeys.bookAuthor(book.id)))
+                                }
                             }
-                            Text(book.displayAuthor, style = FolioTheme.typography.titleSmall, color = colors.onSurfaceVariant,
-                                modifier = Modifier.sharedTextOrNoop(FolioSharedKeys.bookAuthor(book.id)))
                         }
                     }
                     if (stack) Column(verticalArrangement = Arrangement.spacedBy(FolioTokens.space3)) {
@@ -132,46 +137,59 @@ internal fun BookHeaderSection(
                     }
                 }
                 val progress = book.normalizedProgress.toFloat().coerceIn(0f, 1f)
-                com.folio.reader.ui.components.FolioReadingTrace(book.id, book.title, progress)
-                val caption = remainingTimeCaption(book, wordsRead, sessions)
-                FolioActionDock(if (progress <= 0f) "Start reading" else "Continue reading",
-                    if (caption == "Finished" && progress < .999f) "${book.progressPercent}% complete" else caption,
-                    onClick = onCoverClick, accent = colors.primary, progress = progress,
-                    accessibilityLabel = "Read ${book.title}")
+                val returning = book.hasReadingHistory()
+                if (returning) com.folio.reader.ui.components.FolioReadingTrace(book.id, book.title, progress)
+                val action = if (returning) "Continue reading" else "Start reading"
+                val caption = when {
+                    !returning -> "From the beginning"
+                    savedPlace != null -> "${savedPlace.percent}% complete"
+                    else -> readingTimeCaption(book.totalWords, book.normalizedProgress, wordsRead, sessions)
+                        ?: if (progress >= .999f) "Finished" else "${book.progressPercent}% complete"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (savedPlace != null && returning) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            FolioEyebrow("Saved place", accent = colors.primary)
+                            Text(savedPlace.chapterTitle, style = FolioTheme.typography.titleSmall,
+                                color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    FolioActionDock(action, caption, onClick = onCoverClick, accent = colors.primary,
+                        progress = progress.takeIf { returning }, accessibilityLabel = "$action ${book.title}")
+                }
             }
         }
     }
 }
-
 @Composable
 internal fun BookAboutSection(
     book: Book,
     series: Series?,
     collections: List<Collection>,
     tags: List<Tag>,
-    onTagClick: (Tag) -> Unit,
-    onSeriesClick: (Series) -> Unit,
-    onCollectionClick: (Collection) -> Unit,
-    onAddTags: () -> Unit,
+    onTagClick: ((Tag) -> Unit)?,
+    onSeriesClick: ((Series) -> Unit)?,
+    onCollectionClick: ((Collection) -> Unit)?,
+    onAddTags: (() -> Unit)?,
     onSuggestTags: (() -> Unit)?,
 ) {
     val accent = rememberCoverAccent(book.coverPath, FolioTheme.colors.accentProgress)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceBeat)) {
+        book.description?.takeIf { it.isNotBlank() }?.let {
+            FolioPaperSheet(Modifier.padding(horizontal = FolioTokens.gutter), accent = accent, layered = true) {
+                BookDescription(description = it)
+            }
+        }
         Box(Modifier.padding(horizontal = FolioTokens.gutter)) {
             BookChipsRow(series, collections, tags, onTagClick, onSeriesClick, onCollectionClick,
                 onAddTags, onSuggestTags)
         }
-        book.description?.takeIf { it.isNotBlank() }?.let {
-            Box(Modifier.padding(horizontal = FolioTokens.gutter).folioPaper(accent).padding(FolioTokens.space3)) {
-                BookDescription(description = it)
-            }
-        }
-        BookMetadataGrid(book = book, accent = accent)
+        BookMetadataGrid(book = book)
     }
 }
 
 @Composable
-private fun BookMetadataGrid(book: Book, accent: Color) {
+private fun BookMetadataGrid(book: Book) {
     // Metadata rests on the same diffuse reference material used by settings.
     Column(
         modifier = Modifier
@@ -223,10 +241,10 @@ private fun BookChipsRow(
     series: Series?,
     collections: List<Collection>,
     tags: List<Tag>,
-    onTagClick: (Tag) -> Unit,
-    onSeriesClick: (Series) -> Unit,
-    onCollectionClick: (Collection) -> Unit,
-    onAddTags: () -> Unit,
+    onTagClick: ((Tag) -> Unit)?,
+    onSeriesClick: ((Series) -> Unit)?,
+    onCollectionClick: ((Collection) -> Unit)?,
+    onAddTags: (() -> Unit)?,
     onSuggestTags: (() -> Unit)? = null,
 ) {
     FlowRow(
@@ -236,7 +254,8 @@ private fun BookChipsRow(
     ) {
         series?.let {
             AssistChip(
-                onClick = { onSeriesClick(it) },
+                onClick = { onSeriesClick?.invoke(it) },
+                enabled = onSeriesClick != null,
                 label = { Text("Series: ${it.name}") },
                 colors = AssistChipDefaults.assistChipColors(
                     containerColor = FolioTheme.colors.primaryContainer,
@@ -247,7 +266,8 @@ private fun BookChipsRow(
 
         collections.forEach { collection ->
             AssistChip(
-                onClick = { onCollectionClick(collection) },
+                onClick = { onCollectionClick?.invoke(collection) },
+                enabled = onCollectionClick != null,
                 label = { Text(collection.name) },
                 colors = AssistChipDefaults.assistChipColors(
                     containerColor = FolioTheme.colors.tertiaryContainer,
@@ -258,7 +278,8 @@ private fun BookChipsRow(
 
         tags.forEach { tag ->
             SuggestionChip(
-                onClick = { onTagClick(tag) },
+                onClick = { onTagClick?.invoke(tag) },
+                enabled = onTagClick != null,
                 label = { Text(tag.name) },
                 colors = SuggestionChipDefaults.suggestionChipColors(
                     containerColor = FolioTheme.colors.secondaryContainer,
@@ -268,7 +289,8 @@ private fun BookChipsRow(
         }
 
         SuggestionChip(
-            onClick = onAddTags,
+            onClick = { onAddTags?.invoke() },
+            enabled = onAddTags != null,
             label = { Text("+ Tag") },
             colors = SuggestionChipDefaults.suggestionChipColors(
                 containerColor = FolioTheme.colors.surface,
@@ -292,24 +314,3 @@ private fun BookChipsRow(
         }
     }
 }
-
-/**
- * The caption under the progress figure: how long is left, at the pace the reader
- * has actually been reading this book.
- *
- * This used to compute from a hardcoded `220 wpm`, which made the detail page the
- * one surface in the app that ignored its own measurements — the library rows, Home
- * and the reading card all project through [finishHorizon], which averages the last
- * seven days of real session history (`readingPaceWordsPerDay`). The two disagreed
- * about the same book, and a reader who tracks their pace sees that immediately.
- *
- * The policy now lives in [readingTimeCaption], beside the projection it defers to,
- * so the fallback rate and the measurement floor are testable without a UI host.
- */
-private fun remainingTimeCaption(book: Book, wordsRead: Long, sessions: List<ReadingSession>): String =
-    readingTimeCaption(
-        totalWords = book.totalWords,
-        progress = book.normalizedProgress,
-        wordsRead = wordsRead,
-        bookSessions = sessions,
-    ) ?: "Finished"

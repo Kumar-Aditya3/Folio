@@ -17,9 +17,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -44,6 +46,7 @@ internal fun MangaReaderWorkspace(
     onOpenChapter: (MangaChapter) -> Unit,
     onEditNote: (MangaNote) -> Unit,
     onOpenNote: (MangaNote) -> Unit,
+    onAddNote: (() -> Unit)? = null,
     layout: com.folio.reader.ui.reader.ReaderWorkspaceLayout? = null,
 ) {
     val chapter by viewModel.chapter.collectAsState()
@@ -53,7 +56,7 @@ internal fun MangaReaderWorkspace(
         chapter?.name.orEmpty(), onSelect, onDismiss, layout = layout) { tool ->
         when (tool) {
             ReaderTool.Pages -> MangaPageMap(viewModel, onSeek, onOpenChapter)
-            ReaderTool.Saved -> MangaSavedNotes(viewModel, onOpenNote, onEditNote)
+            ReaderTool.Saved -> MangaSaved(viewModel, onOpenChapter, onOpenNote, onEditNote, onAddNote)
             ReaderTool.Settings -> MangaReadingInspector(mode, viewModel::setMode, zoom, viewModel::resetZoom)
             else -> Unit
         }
@@ -62,7 +65,7 @@ internal fun MangaReaderWorkspace(
 
 @Composable
 internal fun MangaCachedPage(viewModel: MangaReaderViewModel, chapterId: String, local: Int,
-    modifier: Modifier = Modifier) {
+    modifier: Modifier = Modifier, canRetry: Boolean = true) {
     var attempt by remember(viewModel, chapterId, local) { mutableIntStateOf(0) }
     var loading by remember(viewModel, chapterId, local) { mutableStateOf(true) }
     // Lazy grid cells and slider previews request their own artwork, sharing the reader's
@@ -84,7 +87,7 @@ internal fun MangaCachedPage(viewModel: MangaReaderViewModel, chapterId: String,
             color = FolioTheme.colors.accentProgress)
         else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             ReaderLocationLabel("${local + 1}".padStart(2, '0'))
-            TextButton(onClick = { attempt++ }) { Text("Retry") }
+            if (canRetry) TextButton(onClick = { attempt++ }) { Text("Retry") }
         }
     }
 }
@@ -140,39 +143,85 @@ private fun MangaPageMap(viewModel: MangaReaderViewModel, onSeek: (Int) -> Unit,
 }
 
 @Composable
-private fun MangaSavedNotes(viewModel: MangaReaderViewModel, onOpen: (MangaNote) -> Unit, onEdit: (MangaNote) -> Unit) {
+private fun MangaSaved(
+    viewModel: MangaReaderViewModel,
+    onOpenChapter: (MangaChapter) -> Unit,
+    onOpen: (MangaNote) -> Unit,
+    onEdit: (MangaNote) -> Unit,
+    onAddNote: (() -> Unit)?,
+) {
     val manga by viewModel.manga.collectAsState()
     val chapters by viewModel.allChapters.collectAsState()
     val notes by remember(viewModel, manga?.id) {
         viewModel.noteRepo.observeNotesForManga(manga?.id.orEmpty())
     }.collectAsState(initial = emptyList())
     var removing by remember { mutableStateOf<MangaNote?>(null) }
-    if (notes.isEmpty()) Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(Icons.Filled.EditNote, null, tint = FolioTheme.colors.accentAnnotation)
-        Text("A place for your thoughts", style = FolioTheme.typography.titleMedium)
-        Text("Long-press a page to keep a note. Saved notes bring you straight back to that page.",
-            style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant)
-    } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
-        items(notes, key = { it.id }) { note ->
-            var more by remember(note.id) { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth().clickable { onOpen(note) }.padding(vertical = 12.dp)) {
-                Text(chapters.firstOrNull { it.id == note.chapterId }?.name ?: "Chapter unavailable",
-                    style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
-                ReaderLocationLabel("PAGE ${note.pageIndex + 1}")
-                Text(note.content, style = FolioTheme.typography.bodyLarge, modifier = Modifier.padding(top = 8.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { onEdit(note) }) { Text("Edit note") }
-                    Spacer(Modifier.weight(1f))
-                    Box {
-                        IconButton(onClick = { more = true }) {
-                            Icon(Icons.Filled.MoreHoriz, "Note actions", Modifier.size(20.dp), FolioTheme.colors.onSurfaceVariant)
-                        }
-                        com.folio.reader.ui.components.FolioMenu(more, { more = false }, readerMaterial = true) {
-                            DropdownMenuItem(text = { Text("Delete note") }, onClick = { more = false; removing = note })
-                        }
+    var showChapters by rememberSaveable { mutableStateOf(false) }
+    val bookmarked = remember(chapters) { chapters.filter { it.bookmarked }.sortedWith(STORY_ORDER) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Page notes" to false, "Bookmarked chapters" to true).forEach { (label, chaptersTab) ->
+                val selected = showChapters == chaptersTab
+                Box(Modifier.weight(1f).heightIn(min = 48.dp)
+                    .clip(FolioSoftShape(10.dp))
+                    .background(if (selected) FolioTheme.colors.primary.copy(alpha = .12f) else Color.Transparent)
+                    .selectable(selected, role = Role.Tab, onClick = { showChapters = chaptersTab })
+                    .padding(horizontal = 8.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                    Text(label, style = FolioTheme.typography.labelMedium,
+                        color = if (selected) FolioTheme.colors.primary else FolioTheme.colors.onSurfaceVariant)
+                }
+            }
+        }
+        if (onAddNote != null) TextButton(onClick = onAddNote, modifier = Modifier.padding(horizontal = 12.dp)) {
+            Icon(Icons.Filled.EditNote, null, Modifier.size(18.dp))
+            Text("Add note to this page", Modifier.padding(start = 8.dp))
+        }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            if (showChapters) {
+                item {
+                    Text(if (bookmarked.isEmpty()) "No chapter bookmarks. Bookmark a chapter in the reader toolbar to keep it here."
+                        else "Chapter bookmarks keep the chapter, not a specific page.",
+                        modifier = Modifier.padding(bottom = 8.dp), style = FolioTheme.typography.bodySmall,
+                        color = FolioTheme.colors.onSurfaceVariant)
+                }
+                items(bookmarked, key = { "chapter:${it.id}" }) { entry ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "Open bookmarked chapter") { onOpenChapter(entry) }
+                        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Filled.Bookmark, null, Modifier.size(18.dp), FolioTheme.colors.accentAnnotation)
+                        Text(entry.name, style = FolioTheme.typography.titleSmall)
                     }
                 }
-                HorizontalDivider(color = FolioTheme.colors.outlineVariant)
+            } else {
+                item {
+                    Text(if (notes.isEmpty()) "No page notes yet. Notes take you back to the exact page."
+                        else "Tap a note to return to its exact page.",
+                        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                }
+                items(notes, key = { "note:${it.id}" }) { note ->
+                    var more by remember(note.id) { mutableStateOf(false) }
+                    Column(Modifier.fillMaxWidth().clickable { onOpen(note) }.padding(vertical = 12.dp)) {
+                        Text(chapters.firstOrNull { it.id == note.chapterId }?.name ?: "Chapter unavailable",
+                            style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+                        ReaderLocationLabel("PAGE ${note.pageIndex + 1}")
+                        Text(note.content, style = FolioTheme.typography.bodyLarge, modifier = Modifier.padding(top = 8.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { onEdit(note) }) { Text("Edit note") }
+                            Spacer(Modifier.weight(1f))
+                            Box {
+                                IconButton(onClick = { more = true }) {
+                                    Icon(Icons.Filled.MoreHoriz, "Note actions", Modifier.size(20.dp), FolioTheme.colors.onSurfaceVariant)
+                                }
+                                com.folio.reader.ui.components.FolioMenu(more, { more = false }, readerMaterial = true) {
+                                    DropdownMenuItem(text = { Text("Delete note") }, onClick = { more = false; removing = note })
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = FolioTheme.colors.outlineVariant)
+                    }
+                }
             }
         }
     }

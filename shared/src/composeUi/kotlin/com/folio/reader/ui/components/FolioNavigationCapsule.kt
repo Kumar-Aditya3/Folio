@@ -92,7 +92,9 @@ fun FolioNavigationCapsule(
     if (items.isEmpty()) return
     val chrome = rememberFolioChromeMaterial()
     val elements = FolioTheme.elements
-    val fill = FolioTheme.surfaceOpacity.chromeFill(glassBlurred() && !suppressBlur)
+    val android = LocalFolioAndroidAppearance.current
+    val blurred = glassBlurred() && !suppressBlur
+    val fill = FolioTheme.surfaceOpacity.chromeFill(blurred)
     val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     val validSelection = selectedIndex in items.indices
     val firm = LocalMaterialPreferences.current.enabled
@@ -103,7 +105,8 @@ fun FolioNavigationCapsule(
         label = "navigationRibbonPosition",
     )
     val ribbonPosition = position.coerceIn(0f, items.lastIndex.toFloat())
-    val shape = remember(ribbonPosition, validSelection, items.size) {
+    val glassShape = remember { RoundedCornerShape(17.dp) }
+    val shape = if (android) glassShape else remember(ribbonPosition, validSelection, items.size) {
         NavigationRibbonShape(if (validSelection) ribbonPosition else null, items.size)
     }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -115,22 +118,41 @@ fun FolioNavigationCapsule(
     val density = LocalDensity.current
     val labelLines = if (density.fontScale > 1.5f) 2 else 1
     val labelHeight = with(density) { FolioTheme.typography.labelSmall.lineHeight.toDp() } * labelLines
-    val height = maxOf(FolioTokens.navFloatHeight, 20.dp + labelHeight + navigationRibbonRise + 10.dp)
+    val inset = if (android) 12.dp else navigationRibbonRise + 10.dp
+    val height = maxOf(FolioTokens.navFloatHeight, 20.dp + labelHeight + inset)
     androidx.compose.runtime.CompositionLocalProvider(LocalMaterialEdgeTint provides false) {
     Box(modifier.widthIn(max = FolioTokens.navFloatMaxWidth)
         .width((items.size * 84 + 10).dp).height(height)) {
-        // One optical pass, clipped to the ribbon. The rounded envelope supplies the
-        // body's refraction; the actual silhouette and light catch follow its crown.
+        val material = if (android) Modifier.folioNavigationGlass(glassShape, chrome.plane.copy(alpha = fill), suppressBlur)
+        else Modifier.folioVeil(shape, fillColor = chrome.plane, fillAlpha = fill,
+            glass = GlassSpec.Control.copy(blurEnabled = !suppressBlur), weight = chrome.weight,
+            edge = FolioEdgeRole.Chrome, castShadow = false, reliefGain = .45f, opticalShape = glassShape)
         Box(Modifier.matchParentSize()
-            .folioVeil(shape, fillColor = chrome.plane, fillAlpha = fill,
-                glass = GlassSpec.Control.copy(blurEnabled = !suppressBlur),
-                weight = chrome.weight, edge = FolioEdgeRole.Chrome,
-                castShadow = false, reliefGain = .45f,
-                opticalShape = RoundedCornerShape(17.dp))
+            .then(material)
             .drawWithCache {
                 val slot = size.width / items.size
-                val center = slot * ((if (rtl) items.lastIndex - ribbonPosition else ribbonPosition) + .5f)
-                val half = minOf(slot * .35f, 28.dp.toPx())
+                 val center = slot * ((if (rtl) items.lastIndex - ribbonPosition else ribbonPosition) + .5f)
+                 val half = minOf(slot * .35f, 28.dp.toPx())
+                 if (android) return@drawWithCache onDrawBehind {
+                     if (validSelection) {
+                         val top = 4.dp.toPx()
+                         val foot = size.height - 4.dp.toPx()
+                         val radius = 6.dp.toPx()
+                         drawPath(Path().apply {
+                             moveTo(center - half + radius, top)
+                             lineTo(center + half - radius, top)
+                             quadraticBezierTo(center + half, top, center + half, top + radius)
+                             lineTo(center + half, foot)
+                             lineTo(center, foot - radius)
+                             lineTo(center - half, foot)
+                             lineTo(center - half, top + radius)
+                             quadraticBezierTo(center - half, top, center - half + radius, top)
+                             close()
+                         }, tint)
+                        drawLine(selectedInk.copy(alpha = .85f), Offset(center - 7.dp.toPx(), 4.dp.toPx()),
+                            Offset(center + 7.dp.toPx(), 4.dp.toPx()), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                }
                 val rise = navigationRibbonRise.toPx()
                 val bookmark = Path().apply {
                     moveTo(center - half, 0f)
@@ -176,6 +198,7 @@ internal fun FolioNavItem(
     modifier: Modifier = Modifier,
 ) {
     val elements = FolioTheme.elements
+    val crownInset = if (LocalFolioAndroidAppearance.current) 0.dp else navigationRibbonRise
     val motion = rememberMotionEnabled() && !LocalMotion.current.reduced
     val interaction = rememberFolioInteraction()
     val focused by interaction.collectIsFocusedAsState()
@@ -194,7 +217,7 @@ internal fun FolioNavItem(
     }
         .selectable(selected = selected, interactionSource = interaction, indication = null,
             role = Role.Tab, onClick = onClick), contentAlignment = Alignment.Center) {
-        Column(Modifier.padding(top = navigationRibbonRise, start = 2.dp, end = 2.dp)
+        Column(Modifier.padding(top = crownInset, start = 2.dp, end = 2.dp)
             .folioPressable(interaction, scaleTo = .96f),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -172,6 +172,7 @@ actual fun FolioThemeField(
     val motion = LocalMotion.current
     val speedFactor = if (animate && !motion.reduced) motion.fieldSpeedFactor else 0f
     val amplitudeFactor = motion.fieldIntensityFactor
+    if (!(amplitudeFactor > 0f)) return
 
     // The family's own pattern size, through the library's sizing rather than through 25 separate
     // per-family multipliers. `SizingParams(scale = 1f)` is exactly what the library uses when the
@@ -199,8 +200,9 @@ actual fun FolioThemeField(
         return
     }
     // Keep Dot Orbit and the remaining Mirage families on their original dark-face treatment.
-    val palette = remember(authored, isDark, back, sink) {
-        if (!isDark) authored else authored.map { lerp(it, back, sink) }
+    val palette = remember(authored, isDark, back, sink, kind, amplitudeFactor) {
+        val room = if (!isDark) authored else authored.map { lerp(it, back, sink) }
+        if (kind == FolioFieldKind.DotOrbit) folioFieldPaletteAtEmphasis(room, back, amplitudeFactor) else room
     }
     // The field's pixel budget. Every family here is a full-screen AGSL pass whose clock lives
     // inside Mirage and runs on `withFrameNanos` — i.e. at the display's full rate, which no

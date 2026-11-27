@@ -31,9 +31,25 @@ import androidx.compose.runtime.remember
  */
 val LocalFolioFieldOcclusion = compositionLocalOf<MutableState<Int>?> { null }
 
-/** Builds the counter. Provided at the app root beside the other field locals. */
+/** Interaction pauses the clocks but does not clear or replace the visible atmosphere. */
+val LocalFolioFieldPause = compositionLocalOf<MutableState<Int>?> { null }
+
 @Composable
-fun rememberFolioFieldOcclusion(): MutableState<Int> = remember { mutableStateOf(0) }
+fun FolioFieldPause(whileMoving: Boolean) {
+    val claims = LocalFolioFieldPause.current
+    if (whileMoving && claims != null) DisposableEffect(claims) {
+        claims.value++
+        onDispose { claims.value-- }
+    }
+}
+
+@Composable
+internal fun folioFieldPaused(): Boolean = (LocalFolioFieldPause.current?.value ?: 0) > 0
+
+/** Reuse the room's counter if the host already provides one above its light and field siblings. */
+@Composable
+fun rememberFolioFieldOcclusion(): MutableState<Int> =
+    LocalFolioFieldOcclusion.current ?: remember { mutableStateOf(0) }
 
 /**
  * Declares that this route covers the ground plane completely and opaquely, so the field can

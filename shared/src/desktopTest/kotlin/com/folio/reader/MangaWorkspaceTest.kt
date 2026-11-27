@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -48,8 +47,7 @@ class MangaWorkspaceTest {
 
     @Test fun notesKeepTheLongPressedPagesChapterAcrossAWindowBoundary() = runBlocking<Unit> {
         fixture { vm, notes ->
-            vm.saveNote("A thought on the next chapter", 2, null, chapterId = "next")
-            withTimeout(5_000) { while (notes.rows.isEmpty()) delay(10) }
+            assertTrue(vm.saveNote("A thought on the next chapter", 2, null, chapterId = "next"))
             assertEquals("next", notes.rows.values.single().chapterId)
             assertEquals(2, notes.rows.values.single().pageIndex)
         }
@@ -82,13 +80,53 @@ class MangaWorkspaceTest {
                         .apply { parentFile.mkdirs(); writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes) }
                     } finally { image.close() }
                     if (tool == ReaderTool.Saved) {
-                        scene.sendPointerEvent(PointerEventType.Press, Offset(160f, 195f))
-                        scene.sendPointerEvent(PointerEventType.Release, Offset(160f, 195f)); render()
+                        val note = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }.single { node ->
+                            node.config.contains(SemanticsActions.OnClick) && node.config.getOrNull(SemanticsProperties.Text)
+                                .orEmpty().any { it.text == "Notice how the frame holds the silence." }
+                        }
+                        assertNotNull(note.config.getOrNull(SemanticsActions.OnClick)?.action).invoke()
+                        render()
                         assertEquals(4, jumped?.pageIndex, "The saved note did not seek its actual page")
                         assertEquals("current", jumped?.chapterId)
                     }
                 } finally { scene.close() }
             }
+        }
+    }
+
+    @Test fun savedSeparatesBookmarkedChaptersFromNotesAndCanAddNote() = SwingUtilities.invokeAndWait {
+        fixture { vm, notes ->
+            val saved = MangaChapter("saved", "manga", "/saved", "Bookmarked chapter", bookmarked = true)
+            vm.allChapters.value += saved
+            notes.rows["note"] = MangaNote("note", "manga", "current", 4, "Read the panel again")
+            var opened: MangaChapter? = null
+            var add = 0
+            val scene = ImageComposeScene(393, 852) {
+                FolioTheme.MaterialTheme(darkTheme = true) {
+                    FolioGlassRoot(GlassCapabilities.None) {
+                        MangaReaderWorkspace(ReaderTool.Saved, vm, {}, {}, {}, { opened = it }, {}, {},
+                            onAddNote = { add++ })
+                    }
+                }
+            }
+            var frame = 0L
+            fun render() { repeat(12) { Snapshot.sendApplyNotifications(); scene.render(frame++ * 100_000_000L).close() } }
+            fun nodes(label: String) = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
+                .filter { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == label } }
+            fun click(label: String) = assertNotNull(nodes(label).single { it.config.contains(SemanticsActions.OnClick) }
+                .config.getOrNull(SemanticsActions.OnClick)?.action).invoke()
+            try {
+                render()
+                assertTrue(nodes("Read the panel again").isNotEmpty())
+                assertTrue(nodes("Bookmarked chapter").isEmpty())
+                click("Add note to this page")
+                assertEquals(1, add)
+                click("Bookmarked chapters")
+                render()
+                assertTrue(nodes("Read the panel again").isEmpty())
+                click("Bookmarked chapter")
+                assertEquals(saved, opened)
+            } finally { scene.close() }
         }
     }
 

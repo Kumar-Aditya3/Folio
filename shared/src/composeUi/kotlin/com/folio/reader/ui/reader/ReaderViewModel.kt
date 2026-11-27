@@ -739,14 +739,12 @@ class ReaderViewModel(
         color: com.folio.reader.model.HighlightColor = com.folio.reader.model.HighlightColor.YELLOW,
         customColor: Int? = annotations.defaultHighlightColor(),
         chapterId: String? = null,
-        spineIndex: Int? = null
-    ) = annotations.addHighlight(startLocator, endLocator, selectedText, color, customColor, chapterId, spineIndex)
+        spineIndex: Int? = null,
+        onResult: ((String?) -> Unit)? = null,
+    ) = annotations.addHighlight(startLocator, endLocator, selectedText, color, customColor, chapterId, spineIndex, onResult)
 
-    fun addSelectionNote(chapterId: String, spineIndex: Int, paragraph: Int, text: String, note: String) {
-        annotations.addHighlight("/$spineIndex/$paragraph:0", "/$spineIndex/$paragraph:end", text,
-            chapterId = chapterId, spineIndex = spineIndex,
-            onSaved = { annotations.setHighlightNote(it, note) })
-    }
+    fun addSelectionNote(chapterId: String, spineIndex: Int, paragraph: Int, text: String, note: String,
+        onResult: (Boolean) -> Unit = {}) = annotations.saveSelectionNote(chapterId, spineIndex, paragraph, text, note, onResult)
 
     fun removeHighlight(highlightId: String) = annotations.removeHighlight(highlightId)
 
@@ -755,18 +753,16 @@ class ReaderViewModel(
 
     fun noteFor(highlight: Highlight): Note? = annotations.noteFor(highlight)
 
-    fun setHighlightNote(highlightId: String, content: String) = annotations.setHighlightNote(highlightId, content)
+    fun setHighlightNote(highlightId: String, content: String, onResult: (Boolean) -> Unit = {}) =
+        annotations.setHighlightNote(highlightId, content, onResult)
 
     fun removeNote(noteId: String) = annotations.removeNote(noteId)
 
     /** Ends the active session with its measured reading time, then syncs the position. */
     fun closeBook(onDone: () -> Unit = {}) {
         // Back navigation and the composition's dispose both call closeBook; only
-        // the first may end the session and trigger the close-time sync.
-        if (closeStarted) {
-            onDone()
-            return
-        }
+        // the first may end the session, trigger sync, or navigate away.
+        if (closeStarted) return
         closeStarted = true
         val session = _session.value
         val position = _position.value

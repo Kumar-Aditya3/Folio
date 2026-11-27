@@ -92,6 +92,7 @@ import com.folio.reader.ui.theme.poolAlphaAt
 import com.folio.reader.ui.theme.poolCenterAt
 import com.folio.reader.ui.theme.panelFill
 import com.folio.reader.ui.theme.panelKnobScale
+import com.folio.reader.ui.theme.tintFill
 import com.folio.reader.ui.theme.rememberGlassTick
 import com.folio.reader.ui.theme.surfaceOpacity
 import com.folio.reader.ui.theme.swungBy
@@ -337,6 +338,12 @@ fun Modifier.folioRaised(
      */
     tier: FolioGlassTier = FolioGlassTier.Overlay,
 ): Modifier {
+    if (com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current) {
+        val base = fill ?: FolioTheme.elements.reference
+        val plane = if (accent == null) base else tintFill(base, accent, .06f)
+        return folioDataGlass(shape, fillColor = plane,
+            fillAlpha = fill?.let { FolioTheme.surfaceOpacity.panelKnobScale(it.alpha) })
+    }
     val atmos = FolioTheme.atmosphere
     // The metallic-sheen knob: one gain for every light catch this material paints —
     // the directional sheen below and the lens's specular rim. Shadows, fills and
@@ -821,7 +828,6 @@ fun folioVeilPlane(
     accent: Color? = null,
     blurEnabled: Boolean = true,
 ): Color {
-    val atmos = FolioTheme.atmosphere
     val basePlane = fillColor ?: FolioTheme.elements.chrome
     val tintedPlane = if (accent != null) lerp(basePlane, accent, FOLIO_VEIL_ACCENT_TINT) else basePlane
     val embedded = LocalFolioSurfaceDepth.current > 0
@@ -831,7 +837,8 @@ fun folioVeilPlane(
     }
     val caps = LocalGlassCapabilities.current
     val backdrop = LocalGlassBackdrop.current
-    val canBlur = caps.blur && backdrop != null && blurEnabled
+    val canBlur = caps.blur && backdrop != null && blurEnabled &&
+        (!com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current || LocalGlassInFlowGlass.current)
     return tintedPlane.copy(
         alpha = fillAlpha ?: FolioTheme.surfaceOpacity.panelFill(canBlur || embedded),
     )
@@ -934,6 +941,10 @@ fun Modifier.folioVeil(
     if (tier == FolioGlassTier.InFlow) {
         return folioDataGlass(shape, fillAlpha = fillAlpha, fillColor = fillColor,
             blurEnabled = glass.blurEnabled)
+    }
+    if (com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current) {
+        val plane = folioVeilPlane(fillColor, fillAlpha, accent, glass.blurEnabled)
+        return folioDataGlass(shape, fillAlpha = plane.alpha, fillColor = plane, blurEnabled = glass.blurEnabled)
     }
     val atmos = FolioTheme.atmosphere
     val caps = LocalGlassCapabilities.current
@@ -1783,13 +1794,14 @@ fun Modifier.folioPressable(
     scaleTo: Float = 0.976f,
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
-    val motion = com.folio.reader.ui.theme.rememberMotionEnabled()
+    val motion = com.folio.reader.ui.theme.rememberMotionEnabled() && !com.folio.reader.ui.theme.LocalMotion.current.reduced
     val firm = LocalMaterialPreferences.current.enabled
     val scale by animateFloatAsState(
         targetValue = if (pressed && motion) { if (firm) maxOf(scaleTo, .994f) else scaleTo } else 1f,
         // The press scale's row in the motion table — one spring shared with the slider halo,
         // where two sites used to disagree (NoBouncy/900 here, 0.78/900 in PressFocal).
-        animationSpec = if (firm) androidx.compose.animation.core.tween(com.folio.reader.ui.theme.materialDuration(if (pressed) 100 else 220))
+        animationSpec = if (!motion) androidx.compose.animation.core.snap()
+            else if (firm) androidx.compose.animation.core.tween(com.folio.reader.ui.theme.materialDuration(if (pressed) 100 else 220))
             else rememberMotionAnimation<Float>(MotionKey.PressScale),
         label = "pressScale",
     )

@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.os.Build
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -58,6 +59,8 @@ class ReadingWidgetRenderTest {
                 }
             }
             assertEquals(3, active.size)
+            assertEquals("Open comic", active.single { it.id == 4711 }.notification.actions.single().title.toString())
+            assertEquals("Open Library", active.single { it.id == 4714 }.notification.actions.single().title.toString())
             active.forEach {
                 assertEquals(android.app.Notification.VISIBILITY_PRIVATE, it.notification.visibility)
                 assertNotNull(it.notification.contentIntent)
@@ -65,6 +68,7 @@ class ReadingWidgetRenderTest {
             }
             if (Build.VERSION.SDK_INT >= 26) {
                 assertEquals(3, active.map { it.notification.channelId }.toSet().size)
+                assertEquals("Comic updates", manager.getNotificationChannel("manga_updates").name.toString())
                 assertEquals(NotificationManager.IMPORTANCE_LOW, manager.getNotificationChannel("reading_ritual").importance)
                 assertEquals(NotificationManager.IMPORTANCE_LOW, manager.getNotificationChannel("download_results").importance)
             }
@@ -150,14 +154,62 @@ class ReadingWidgetRenderTest {
         assertNotEquals(WidgetRefreshWorker.audioPending(context, "play", "first"), WidgetRefreshWorker.audioPending(context, "play", "second"))
     }
 
-    @Test fun launcherGlassKeepsTheWallpaperVisibleAndHonorsSolidOpacity() {
+    @Test fun privacyReappliesGenericTextAndClearsArtworkFromExistingLauncherViews() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val title = "Private Title"
+        val author = "Private Author"
+        val chapter = "Private Chapter"
+        val data = ReadingSurfaceSnapshot(ResumeEntry("book", "fixture", title, author, null, 42, 1),
+            24, 60, emptyList(), 0xFFB3C6D5.toInt(), 0xFF1B2029.toInt(), 0xFFF1EFE8.toInt(),
+            ListeningEntry("fixture", title, author, null, chapter, 42, 1.25f,
+                com.folio.reader.narration.NarrationPhase.Paused, true))
+        instrumentation.runOnMainSync {
+            for (width in listOf(180, 340)) {
+                val parent = FrameLayout(context)
+                val reading = WidgetRefreshWorker.views(context, data, FolioWidgetKind.Reading, width, 220).apply(context, parent)
+                val coverId = if (width == 180) R.id.widget_cover_compact else R.id.widget_cover
+                assertNotNull(reading.findViewById<ImageView>(coverId).drawable)
+                WidgetRefreshWorker.views(context, data, FolioWidgetKind.Reading, width, 220, hideTitlesAndCovers = true).reapply(context, reading)
+                assertEquals("Your current read", reading.findViewById<TextView>(R.id.widget_title).text.toString())
+                assertEquals("Your place is saved", reading.findViewById<TextView>(R.id.widget_subtitle).text.toString())
+                assertEquals(View.GONE, reading.findViewById<ImageView>(coverId).visibility)
+                assertNull(reading.findViewById<ImageView>(coverId).drawable)
+                assertFalse(reading.contentDescription.toString().contains("Private"))
+                assertTrue(reading.hasOnClickListeners())
+
+                val audio = WidgetRefreshWorker.views(context, data, FolioWidgetKind.Audiobook, width, 220).apply(context, parent)
+                WidgetRefreshWorker.views(context, data, FolioWidgetKind.Audiobook, width, 220, hideTitlesAndCovers = true).reapply(context, audio)
+                assertEquals("Your audiobook", audio.findViewById<TextView>(R.id.widget_title).text.toString())
+                val attribution = audio.findViewById<TextView>(R.id.widget_audio_chapter)
+                assertEquals(View.GONE, attribution.visibility)
+                assertEquals("", attribution.text.toString())
+                assertTrue(audio.findViewById<View>(R.id.widget_audio_toggle).hasOnClickListeners())
+            }
+        }
+    }
+
+    @Test fun readingWidgetLabelsComics() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val data = ReadingSurfaceSnapshot(ResumeEntry("manga", "fixture", "A story", "A. Artist", null, 42, 1),
+            24, 60, emptyList(), 0xFFB3C6D5.toInt(), 0xFF1B2029.toInt(), 0xFFF1EFE8.toInt())
+        instrumentation.runOnMainSync {
+            val view = WidgetRefreshWorker.views(context, data, FolioWidgetKind.Reading, 340, 220)
+                .apply(context, FrameLayout(context))
+            assertEquals("COMICS", view.findViewById<TextView>(R.id.widget_format).text.toString())
+            assertEquals("Open comic", view.findViewById<TextView>(R.id.widget_action).text.toString())
+        }
+    }
+
+    @Test fun paintedWidgetPanelLetsWallpaperShowThroughAndHonorsSolidOpacity() {
         for (surface in listOf(0xFF1B2029.toInt(), 0xFFF3EFE7.toInt())) {
-            val glass = WidgetArtwork.glass(0xFF799E98.toInt(), surface, 340, 124)
-            val solid = WidgetArtwork.glass(0xFF799E98.toInt(), surface, 340, 124, opacity = 1f)
+            val glass = WidgetArtwork.paintedPanel(0xFF799E98.toInt(), surface, 340, 124)
+            val solid = WidgetArtwork.paintedPanel(0xFF799E98.toInt(), surface, 340, 124, opacity = 1f)
             try {
                 assertEquals("Rounded corners must stay clear", 0, android.graphics.Color.alpha(glass.getPixel(0, 0)))
                 val centerAlpha = android.graphics.Color.alpha(glass.getPixel(glass.width / 2, glass.height / 2))
-                assertTrue("The glass body must transmit wallpaper", centerAlpha in 170..200)
+                assertTrue("Translucent paint should allow wallpaper to show", centerAlpha in 170..200)
                 assertEquals("Maximum opacity must remain solid", 255,
                     android.graphics.Color.alpha(solid.getPixel(solid.width / 2, solid.height / 2)))
             } finally {

@@ -262,7 +262,7 @@ internal fun rememberSlowPhases(
     tickMs: Long = SLOW_MOTION_TICK_MS,
 ): State<List<Float>> {
     val phases = remember(periodsMs, tickMs) { mutableStateOf(periodsMs.map { 0f }) }
-    val parked = LocalMotion.current.reduced || !rememberMotionEnabled()
+    val parked = folioFieldPaused() || LocalMotion.current.reduced || !rememberMotionEnabled()
     LaunchedEffect(periodsMs, tickMs, parked) {
         if (parked) return@LaunchedEffect
         val tick = tickMs.coerceAtLeast(1L)
@@ -292,8 +292,18 @@ internal fun rememberSlowPhases(
  */
 @Composable
 fun rememberAmbientLight(): State<FolioAmbient> {
-    if (!rememberMotionEnabled() || LocalMotion.current.reduced) {
-        return remember { mutableStateOf(FolioAmbient.Neutral) }
+    val motion = LocalMotion.current
+    val neutral = remember { mutableStateOf(FolioAmbient.Neutral) }
+    val activeField = if (LocalFolioAndroidAppearance.current) {
+        val kind = (folioFieldChoiceFor(LocalFolioPackId.current, LocalFolioFieldOverrides.current) as? FolioFieldChoice.Animated)?.kind
+        com.folio.reader.ui.components.LocalGlassInFlowGlass.current &&
+            com.folio.reader.ui.components.LocalGlassCapabilities.current.specular &&
+            rememberFolioFieldVisible() && folioSheenGain() > 0f &&
+            kind != null && kind != FolioFieldKind.StaticMeshGradient && kind != FolioFieldKind.StaticRadialGradient &&
+            motion.fieldIntensityFactor > 0f && motion.fieldSpeedFactor > 0f
+    } else true
+    if (!activeField || !rememberMotionEnabled() || motion.reduced) {
+        return neutral
     }
     val phases = rememberSlowPhases(AMBIENT_PERIODS_MS)
     // Full-circle phases rather than ±1 triangles: a triangle wave kinks its

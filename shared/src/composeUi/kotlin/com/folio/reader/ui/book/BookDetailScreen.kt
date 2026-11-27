@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,21 +24,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Print
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,13 +55,18 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.folio.reader.model.Book
 import com.folio.reader.model.CloudState
 import com.folio.reader.model.Collection
 import com.folio.reader.model.Series
 import com.folio.reader.model.Tag
 import com.folio.reader.model.ReaderPassageTarget
 import com.folio.reader.ui.components.FolioChip
+import com.folio.reader.ui.components.EmptyState
+import com.folio.reader.ui.components.FolioDialog
 import com.folio.reader.ui.components.FolioEyebrow
+import com.folio.reader.ui.components.FolioMenu
+import com.folio.reader.ui.components.FolioMenuItem
 import com.folio.reader.ui.components.FolioTopBar
 import com.folio.reader.ui.components.LoadingPlaceholder
 import com.folio.reader.ui.components.folioBackdropSource
@@ -67,6 +75,8 @@ import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.LocalFolioBarInset
 import com.folio.reader.ui.theme.folioBarTopInset
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,17 +86,22 @@ fun BookDetailScreen(
     onEditClick: () -> Unit = {},
     onDeleteClick: (() -> Unit)? = null,
     onShareClick: (() -> Unit)? = null,
-    onTagClick: (Tag) -> Unit = {},
-    onSeriesClick: (Series) -> Unit = {},
-    onCollectionClick: (Collection) -> Unit = {},
+    onTagClick: ((Tag) -> Unit)? = null,
+    onSeriesClick: ((Series) -> Unit)? = null,
+    onCollectionClick: ((Collection) -> Unit)? = null,
     viewModel: BookDetailViewModel,
     onOpenPassage: ((ReaderPassageTarget) -> Unit)? = null,
+    onOpenRelatedBook: ((Book) -> Unit)? = null,
 ) {
+    DisposableEffect(viewModel) { onDispose { viewModel.close() } }
     // No `initial`: book is a StateFlow, so this resolves to the overload that reads
     // its current value on the first frame — the seeded book from the tapped cover,
     // when there is one — so the header (and the shared cover/title the morph flies
     // to) is composed before the enter transition starts.
     val book by viewModel.book.collectAsState()
+    val loadError by viewModel.loadError.collectAsState()
+    val managementReady by viewModel.managementReady.collectAsState()
+    val savedPlace by viewModel.savedPlace.collectAsState()
     val readingEnvironment = com.folio.reader.experience.LocalReadingEnvironment.current
     val sessions by viewModel.sessions.collectAsState(initial = emptyList())
     val highlights by viewModel.highlights.collectAsState(initial = emptyList())
@@ -102,12 +117,14 @@ fun BookDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showMetadataEditor by remember { mutableStateOf(false) }
     var showTagPicker by remember { mutableStateOf(false) }
-    var section by rememberSaveable { mutableStateOf(0) }
+    var showActions by remember { mutableStateOf(false) }
+    var relatedLink by remember { mutableStateOf<BookRelatedLink?>(null) }
+    var selectedSection by rememberSaveable(book?.id) { mutableStateOf<Int?>(null) }
     val savedEntries = remember(highlights, bookmarks, notes) {
         bookSavedEntries(highlights, bookmarks, notes)
     }
 
-    if (showTagPicker) {
+    if (showTagPicker && managementReady) {
         com.folio.reader.ui.tags.TagPickerDialog(
             tags = availableTags,
             assignedTagIds = tags.mapTo(mutableSetOf()) { it.id },
@@ -120,7 +137,7 @@ fun BookDetailScreen(
     }
 
     book?.let { currentBook ->
-        if (showMetadataEditor) {
+        if (showMetadataEditor && managementReady) {
             BookMetadataEditorDialog(
                 book = currentBook,
                 assignedCollectionIds = collections.mapTo(mutableSetOf()) { it.id },
@@ -138,7 +155,7 @@ fun BookDetailScreen(
         }
     }
 
-    if (showDeleteConfirm) {
+    if (showDeleteConfirm && book != null) {
         com.folio.reader.ui.components.ConfirmDialog(
             title = "Delete Book",
             message = "Are you sure you want to delete '${book?.title}'? This will remove the book and its local files.",
@@ -183,9 +200,28 @@ fun BookDetailScreen(
                 modifier = Modifier.fillMaxSize().padding(top = topInset),
                 contentAlignment = Alignment.Center
             ) {
-                LoadingPlaceholder()
+                val error = loadError
+                if (error == null) LoadingPlaceholder()
+                else EmptyState(
+                    icon = Icons.Outlined.ErrorOutline,
+                    headline = "Book unavailable",
+                    body = error,
+                    action = { TextButton(onClick = onBackPress) { Text("Go back") } },
+                )
             }
         } else {
+            val section = selectedSection ?: if (b.hasReadingHistory()) 0 else 1
+            val openBook = {
+                if (!b.hasReadingHistory() && onOpenPassage != null) {
+                    onOpenPassage(ReaderPassageTarget(b.id, spineIndex = 0, locator = "/0/f0"))
+                } else onStartReading()
+            }
+            if (onOpenRelatedBook != null) relatedLink?.let { link ->
+                RelatedBooksDialog(b.id, link, viewModel, onDismiss = { relatedLink = null }, onOpen = { related ->
+                    relatedLink = null
+                    onOpenRelatedBook(related)
+                })
+            }
             LazyColumn(
                 state = listState,
                 // The backdrop the floating glass bar refracts — without a declared
@@ -205,11 +241,12 @@ fun BookDetailScreen(
                     BookHeaderSection(
                         book = b,
                         wordsRead = sessions.sumOf { it.wordsRead },
-                        onCoverClick = onStartReading,
+                        onCoverClick = openBook,
                         // Drives the finish projection from the reader's measured pace
                         // rather than a fixed wpm — same source the library rows and
                         // Home use, so the three surfaces agree about this book.
                         sessions = sessions,
+                        savedPlace = savedPlace,
                     )
                 }
 
@@ -222,7 +259,7 @@ fun BookDetailScreen(
                         items(3) { index ->
                             FolioChip(
                                 selected = section == index,
-                                onClick = { section = index },
+                                onClick = { selectedSection = index },
                                 label = listOf("Reading", "About", "Saved")[index],
                                 modifier = Modifier.semantics {
                                     selected = section == index
@@ -238,7 +275,7 @@ fun BookDetailScreen(
                         Box(Modifier.padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space2)) {
                             if (sessions.isEmpty() && highlights.isEmpty()) {
                                 Text(
-                                    "Your reading history will appear here after you start reading.",
+                                    "No reading sessions recorded yet.",
                                     style = FolioTheme.typography.bodyMedium,
                                     color = FolioTheme.colors.onSurfaceVariant,
                                 )
@@ -252,7 +289,7 @@ fun BookDetailScreen(
                             }
                         }
                     }
-                    item(key = "reading-totals") {
+                    if (sessions.isNotEmpty()) item(key = "reading-totals") {
                         Column {
                             Spacer(Modifier.height(FolioTokens.spaceBeat))
                             StatsRow(
@@ -270,10 +307,16 @@ fun BookDetailScreen(
                             series = series,
                             collections = collections,
                             tags = tags,
-                            onTagClick = onTagClick,
-                            onSeriesClick = onSeriesClick,
-                            onCollectionClick = onCollectionClick,
-                            onAddTags = { showTagPicker = true },
+                            onTagClick = if (onOpenRelatedBook == null) onTagClick else ({
+                                relatedLink = BookRelatedLink(BookRelatedKind.TAG, it.id, it.name)
+                            }),
+                            onSeriesClick = if (onOpenRelatedBook == null) onSeriesClick else ({
+                                relatedLink = BookRelatedLink(BookRelatedKind.SERIES, it.id, it.name)
+                            }),
+                            onCollectionClick = if (onOpenRelatedBook == null) onCollectionClick else ({
+                                relatedLink = BookRelatedLink(BookRelatedKind.COLLECTION, it.id, it.name)
+                            }),
+                            onAddTags = if (managementReady) ({ showTagPicker = true }) else null,
                             onSuggestTags = if (viewModel.canSuggestTags) ({ viewModel.suggestTags() }) else null,
                         )
                     }
@@ -356,34 +399,98 @@ fun BookDetailScreen(
                     }
                 },
                 actions = {
-                    if (readingEnvironment != null) b?.let { current ->
-                        FloatingIconButton(onClick = { readingEnvironment.perform { openJournal(current.id) } }) {
-                            Icon(Icons.Filled.Print, contentDescription = "Export reading journal")
+                    if (b != null) Box {
+                        FloatingIconButton(onClick = { showActions = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Manage book")
                         }
-                    }
-                    if (onShareClick != null) {
-                        FloatingIconButton(onClick = onShareClick) {
-                            Icon(Icons.Filled.Share, contentDescription = "Share EPUB")
-                        }
-                    }
-                    FloatingIconButton(onClick = {
-                        showMetadataEditor = true
-                        onEditClick()
-                    }) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Edit metadata")
-                    }
-                    if (onDeleteClick != null) {
-                        FloatingIconButton(onClick = { showDeleteConfirm = true }) {
-                            Icon(
-                                Icons.Filled.Delete,
-                                contentDescription = "Delete book",
-                                tint = FolioTheme.colors.error
-                            )
+                        FolioMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
+                            FolioMenuItem(text = { Text("Edit metadata") }, enabled = managementReady, onClick = {
+                                showActions = false
+                                showMetadataEditor = true
+                                onEditClick()
+                            })
+                            FolioMenuItem(text = { Text("Manage tags") }, enabled = managementReady, onClick = {
+                                showActions = false
+                                showTagPicker = true
+                            })
+                            if (onShareClick != null) FolioMenuItem(text = { Text("Share EPUB") }, onClick = {
+                                showActions = false
+                                onShareClick()
+                            })
+                            if (readingEnvironment != null) FolioMenuItem(text = { Text("Export reading journal") }, onClick = {
+                                showActions = false
+                                readingEnvironment.perform { openJournal(b.id) }
+                            })
+                            if (onDeleteClick != null) FolioMenuItem(text = {
+                                Text("Delete book", color = FolioTheme.colors.error)
+                            }, onClick = {
+                                showActions = false
+                                showDeleteConfirm = true
+                            })
                         }
                     }
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun RelatedBooksDialog(
+    bookId: String,
+    link: BookRelatedLink,
+    viewModel: BookDetailViewModel,
+    onDismiss: () -> Unit,
+    onOpen: (Book) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var books by remember(link) { mutableStateOf<List<Book>?>(null) }
+    var pending by remember(link) { mutableStateOf(false) }
+    var notice by remember(link) { mutableStateOf<String?>(null) }
+    LaunchedEffect(bookId, link) {
+        try {
+            books = viewModel.relatedBooks(bookId, link)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            notice = "Couldn't load related books."
+        }
+    }
+    FolioDialog(expanded = true, onDismissRequest = onDismiss, title = link.name) {
+        val matches = books
+        val message = notice ?: if (matches?.isEmpty() == true) "No other books here." else null
+        if (message != null) {
+            Text(message, Modifier.padding(vertical = 12.dp), style = FolioTheme.typography.bodyMedium,
+                color = FolioTheme.colors.onSurfaceVariant)
+        }
+        if (matches == null && message == null) LoadingPlaceholder()
+        if (!matches.isNullOrEmpty()) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+            items(matches, key = { it.id }) { related ->
+                Column(Modifier.fillMaxWidth().clickable(enabled = !pending, role = Role.Button) {
+                    pending = true
+                    scope.launch {
+                        try {
+                            val resolved = viewModel.resolveRelatedBook(related.id, link)
+                            if (resolved == null) {
+                                books = books?.filterNot { it.id == related.id }
+                                notice = "That book is no longer in this list."
+                            } else onOpen(resolved)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            notice = "Couldn't open that book."
+                        } finally {
+                            pending = false
+                        }
+                    }
+                }.padding(vertical = 12.dp)) {
+                    Text(related.title, style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
+                    if (related.displayAuthor.isNotBlank()) Text(related.displayAuthor,
+                        style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                }
+            }
+        }
+        TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Close") }
     }
 }
 

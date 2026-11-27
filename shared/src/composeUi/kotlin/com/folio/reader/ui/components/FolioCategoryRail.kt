@@ -1,16 +1,24 @@
 package com.folio.reader.ui.components
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,9 +31,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -34,14 +44,20 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.folio.reader.ui.theme.FolioHaptic
+import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
+import com.folio.reader.ui.theme.elements
 import com.folio.reader.ui.theme.rememberFolioHaptics
+import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 
 data class FolioCategoryChip(val id: String, val name: String, val canDelete: Boolean = true)
@@ -63,6 +79,7 @@ fun FolioCategoryRail(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     onDeleteRequest: ((String) -> Unit)? = null,
+    vertical: Boolean = false,
 ) {
     val list = rememberLazyListState()
     var ordered by remember { mutableStateOf(categories) }
@@ -79,10 +96,26 @@ fun FolioCategoryRail(
     val anchors = remember { mutableStateMapOf<String, Rect>() }
     val haptics = rememberFolioHaptics()
     val density = LocalDensity.current.density
-    val layoutSign = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val axisSign = if (!vertical && LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val motion = com.folio.reader.ui.theme.rememberMotionEnabled() && !com.folio.reader.ui.theme.LocalMotion.current.reduced
 
+    fun mainAxis(offset: Offset) = if (vertical) offset.y else offset.x
+
     LaunchedEffect(categories) { if (dragging == null) ordered = categories }
+    // Follow selection changes without snapping the rail back during manual scroll.
+    LaunchedEffect(vertical, selectedId) {
+        if (!vertical || selectedId == null) return@LaunchedEffect
+        val leadingCount = if (leading == null) 0 else 1
+        val (index, layout) = snapshotFlow { ordered.indexOfFirst { it.id == selectedId } to list.layoutInfo }
+            .first { (index, layout) ->
+                index >= 0 && layout.orientation == Orientation.Vertical &&
+                    layout.viewportSize.height > 0 && layout.viewportSize.width > 0 &&
+                    layout.totalItemsCount > index + leadingCount
+            }
+        if (layout.visibleItemsInfo.none { it.key == "category:$selectedId" }) {
+            list.scrollToItem(index + leadingCount)
+        }
+    }
 
     fun moveOverNeighbor() {
         val id = dragging ?: return
@@ -137,46 +170,51 @@ fun FolioCategoryRail(
         menuId = null
     }
 
-    LazyRow(
-        state = list,
-        modifier = Modifier.fillMaxWidth().pointerInput(layoutSign) {
-            detectDragGesturesAfterLongPress(
-                onDragStart = { position ->
-                    val x = (if (layoutSign == 1) position.x else size.width - position.x) + list.layoutInfo.viewportStartOffset
-                    val item = list.layoutInfo.visibleItemsInfo.firstOrNull {
-                        x >= it.offset && x <= it.offset + it.size &&
-                            ordered.any { category -> it.key == "category:${category.id}" }
-                    }
-                    dragging = ordered.firstOrNull { item?.key == "category:${it.id}" }?.id
-                    dragCenter = if (item == null) x else item.offset + item.size / 2f
-                    dragTravel = 0f
-                    dragMoved = false
-                    if (dragging != null) haptics.play(FolioHaptic.Commit)
-                },
-                onDrag = { change, amount ->
-                    if (dragging != null) {
-                        change.consume()
-                        dragTravel += amount.x
-                        dragCenter += amount.x * layoutSign
-                        moveOverNeighbor()
-                    }
-                },
-                onDragEnd = { finishDrag(cancelled = false) },
-                onDragCancel = { finishDrag(cancelled = true) },
-            )
-        },
-        contentPadding = PaddingValues(horizontal = FolioTokens.gutter),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val viewport = if (vertical) {
+        Modifier.fillMaxSize().selectableGroup().semantics { paneTitle = "Library categories" }
+    } else Modifier.fillMaxWidth()
+    val railModifier = viewport.pointerInput(vertical, axisSign) {
+        detectDragGesturesAfterLongPress(
+            onDragStart = { position ->
+                val layout = list.layoutInfo
+                val axis = mainAxis(position)
+                // Lazy offsets are from the logical start, including in RTL.
+                val offset = (if (axisSign < 0) size.width - axis else axis) + layout.viewportStartOffset
+                val item = layout.visibleItemsInfo.firstOrNull {
+                    offset >= it.offset && offset <= it.offset + it.size &&
+                        ordered.any { category -> it.key == "category:${category.id}" }
+                }
+                dragging = ordered.firstOrNull { item?.key == "category:${it.id}" }?.id
+                dragCenter = if (item == null) offset else item.offset + item.size / 2f
+                dragTravel = 0f
+                dragMoved = false
+                if (dragging != null) haptics.play(FolioHaptic.Commit)
+            },
+            onDrag = { change, amount ->
+                if (dragging != null) {
+                    change.consume()
+                    val travel = mainAxis(amount) * axisSign
+                    dragTravel += travel
+                    dragCenter += travel
+                    moveOverNeighbor()
+                }
+            },
+            onDragEnd = { finishDrag(cancelled = false) },
+            onDragCancel = { finishDrag(cancelled = true) },
+        )
+    }
+    val railContent: LazyListScope.() -> Unit = {
         if (leading != null) item(key = "mode-switch") { leading() }
         items(ordered, key = { "category:${it.id}" }) { category ->
             val held = dragging == category.id
-            Box(Modifier.zIndex(if (held) 1f else 0f).then(if (held || !motion) Modifier else Modifier.animateItem())
+            val itemModifier = Modifier.zIndex(if (held) 1f else 0f)
+                .then(if (held || !motion) Modifier else Modifier.animateItem())
                 .graphicsLayer {
                     if (held) {
                         val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "category:${category.id}" }
-                        translationX = layoutSign * (dragCenter - ((item?.offset ?: 0) + (item?.size ?: 0) / 2f))
+                        val translation = axisSign * (dragCenter - ((item?.offset ?: 0) + (item?.size ?: 0) / 2f))
+                        translationX = if (vertical) 0f else translation
+                        translationY = if (vertical) translation else 0f
                         scaleX = if (motion) 1.06f else 1f
                         scaleY = if (motion) 1.06f else 1f
                     }
@@ -187,12 +225,35 @@ fun FolioCategoryRail(
                         CustomAccessibilityAction("Move earlier") { moveFromMenu(category.id, -1); true },
                         CustomAccessibilityAction("Move later") { moveFromMenu(category.id, 1); true },
                     )
-                }) {
-                FolioChip(selected = selectedId == category.id, onClick = { onSelect(category.id) }, label = category.name)
-            }
+                }
+            CategoryRailItem(
+                label = category.name,
+                vertical = vertical,
+                onClick = { onSelect(category.id) },
+                modifier = itemModifier,
+                selected = selectedId == category.id,
+            )
         }
-        item(key = "edit-categories") { FolioChip(false, onEdit, "Edit") }
+        item(key = "edit-categories") { CategoryRailItem("Edit", vertical, onEdit) }
         if (trailing != null) item(key = "category-tools") { trailing() }
+    }
+    if (vertical) {
+        LazyColumn(
+            state = list,
+            modifier = railModifier,
+            contentPadding = PaddingValues(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            content = railContent,
+        )
+    } else {
+        LazyRow(
+            state = list,
+            modifier = railModifier,
+            contentPadding = PaddingValues(horizontal = FolioTokens.gutter),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = railContent,
+        )
     }
 
     val active = ordered.firstOrNull { it.id == menuId }
@@ -226,5 +287,32 @@ fun FolioCategoryRail(
             TextButton(onClick = { deleteId = null }) { Text("Cancel") }
             TextButton(onClick = { onDelete(deleting.id); deleteId = null }) { Text("Delete") }
         }
+    }
+}
+
+@Composable
+private fun CategoryRailItem(
+    label: String,
+    vertical: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean? = null,
+) {
+    if (!vertical) {
+        FolioChip(selected = selected == true, onClick = onClick, label = label, modifier = modifier)
+        return
+    }
+    val elements = FolioTheme.elements
+    val action = if (selected == null) Modifier.clickable(role = Role.Button, onClick = onClick)
+        else Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
+    Box(
+        modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .then(if (selected == true) Modifier.folioPaper(layered = true) else Modifier)
+            .then(action).padding(horizontal = 8.dp, vertical = 8.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(label, style = FolioTheme.typography.labelLarge,
+            color = if (selected == true) elements.ink else elements.mutedInk,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }

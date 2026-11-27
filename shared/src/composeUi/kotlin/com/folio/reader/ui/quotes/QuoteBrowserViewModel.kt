@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -128,24 +129,23 @@ class QuoteBrowserViewModel(
         // from "store emitted an empty list": the former is loading, the latter is empty.
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), null)
 
-    private val allBooksState = getAllBooks().stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
     /**
      * The full resolved item set, computed once per data change (quotes/books/tag edit) — NOT per
      * filter keystroke. Each keystroke's [filteredDisplayItems] is a cheap in-memory predicate over
      * this shared list, so typing no longer re-resolves every quote (≈5 DB reads each) N times.
      */
-    private val resolvedItems: kotlinx.coroutines.flow.StateFlow<List<QuoteDisplayItem>?> =
-        combine(rawQuotes, allBooksState, tagsRevision) { quotes, books, _ -> quotes to books }
+    internal val passages: kotlinx.coroutines.flow.StateFlow<List<QuoteDisplayItem>?> =
+        combine(rawQuotes, getAllBooks(), tagsRevision) { quotes, books, _ -> quotes to books }
             .map { (quotes, books) ->
                 // Still loading until the quote store's first emission arrives.
                 if (quotes == null) return@map null
                 withContext(Dispatchers.IO) {
                     // Resolve each distinct book's chapters once, and fetch the highlight once
                     // (the note is derived from it) instead of the old double getHighlight.
+                    val booksById = books.associateBy { it.id }
                     val chaptersByBook = HashMap<String, List<Chapter>>()
                     quotes.mapNotNull { quote ->
-                        val book = books.find { it.id == quote.bookId } ?: getBook(quote.bookId) ?: return@mapNotNull null
+                        val book = booksById[quote.bookId] ?: getBook(quote.bookId) ?: return@mapNotNull null
                         val chapters = chaptersByBook.getOrPut(quote.bookId) { getChaptersForBook(quote.bookId) }
                         val chapter = chapters.find { it.id == quote.chapterId }
                         val highlight = quote.highlightId.takeIf { it.isNotBlank() }?.let { getHighlight(it) }
@@ -174,27 +174,18 @@ class QuoteBrowserViewModel(
             }
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** True until [resolvedItems] has its first real value; drives the hub's loading placeholder. */
-    val loading: kotlinx.coroutines.flow.Flow<Boolean> = resolvedItems.map { it == null }
-
     fun filteredDisplayItems(filter: FilterState): kotlinx.coroutines.flow.Flow<List<QuoteDisplayItem>> =
-        resolvedItems.map { items ->
-            // null (still loading) collapses to an empty list so callers keep a non-null
-            // contract; the loading state is surfaced separately through [loading].
-            items.orEmpty().filter { item ->
-                // Parenthesized: elvis binds looser than &&, so the old
-                // `?: true && ...` shape dropped tag/search filters whenever
-                // a book filter was active.
-                (filter.bookId == null || item.book.id == filter.bookId) &&
-                (filter.tagIds.isEmpty() || item.tags.any { it.id in filter.tagIds }) &&
-                (filter.searchQuery.isBlank() ||
-                    item.quote.text.contains(filter.searchQuery, ignoreCase = true) ||
-                    item.book.title.contains(filter.searchQuery, ignoreCase = true) ||
-                    (item.note?.content?.contains(filter.searchQuery, ignoreCase = true) == true))
-            }
-        }
+        passages.map { filterPassages(it.orEmpty(), filter) }
 
-    fun allBooks(): List<Book> = allBooksState.value
+    internal fun filterPassages(items: List<QuoteDisplayItem>, filter: FilterState): List<QuoteDisplayItem> {
+        val query = filter.searchQuery.trim()
+        return items.filter { item ->
+            (filter.bookId == null || item.book.id == filter.bookId) &&
+            (filter.tagIds.isEmpty() || item.tags.any { it.id in filter.tagIds }) &&
+            (query.isEmpty() || listOfNotNull(item.quote.text, item.book.displayTitle, item.book.displayAuthor,
+                item.chapter?.title, item.note?.content).any { it.contains(query, ignoreCase = true) })
+        }
+    }
 
     suspend fun allTags(): List<Tag> = getAllTags()
 
@@ -208,22 +199,30 @@ class QuoteBrowserViewModel(
         }
     }
 
-    /** Manga reader notes rendered as cards; empty when deps are absent or a book/tag filter hides them. */
-    fun mangaItems(filter: FilterState): Flow<List<MangaQuoteItem>> {
-        if (!filter.includesMangaNotes) return flowOf(emptyList())
-        val observe = observeAllMangaNotes ?: return flowOf(emptyList())
-        return observe().map { notes ->
+    internal val mangaNotes: kotlinx.coroutines.flow.StateFlow<List<MangaQuoteItem>?> =
+        (observeAllMangaNotes?.invoke() ?: flowOf(emptyList())).map { notes ->
             withContext(Dispatchers.IO) {
+                val series = HashMap<String, MangaEntry?>()
+                val chapters = HashMap<String, List<MangaChapter>>()
                 notes.mapNotNull { note ->
-                    val manga = getManga(note.mangaId) ?: return@mapNotNull null
-                    if (filter.searchQuery.isNotBlank() &&
-                        !note.content.contains(filter.searchQuery, ignoreCase = true) &&
-                        !manga.title.contains(filter.searchQuery, ignoreCase = true)
-                    ) return@mapNotNull null
-                    val chapterTitle = getMangaChapters(note.mangaId).find { it.id == note.chapterId }?.name
+                    val manga = series.getOrPut(note.mangaId) { getManga(note.mangaId) } ?: return@mapNotNull null
+                    val chapterTitle = chapters.getOrPut(note.mangaId) { getMangaChapters(note.mangaId) }
+                        .find { it.id == note.chapterId }?.name
                     MangaQuoteItem(note, manga.id, manga.title, chapterTitle)
                 }
             }
+        }.stateIn(scope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Search cached note text and source attribution, without querying the repository on each key. */
+    fun mangaItems(filter: FilterState): Flow<List<MangaQuoteItem>> {
+        if (!filter.includesMangaNotes) return flowOf(emptyList())
+        return mangaNotes.filterNotNull().map { filterMangaNotes(it, filter.searchQuery) }
+    }
+
+    internal fun filterMangaNotes(items: List<MangaQuoteItem>, query: String): List<MangaQuoteItem> {
+        val search = query.trim()
+        return if (search.isEmpty()) items else items.filter { item ->
+            listOfNotNull(item.note.content, item.mangaTitle, item.chapterTitle).any { it.contains(search, ignoreCase = true) }
         }
     }
 

@@ -6,8 +6,8 @@ import com.folio.reader.database.ReadingPositionRepository
 import com.folio.reader.epub.EpubParser
 import com.folio.reader.model.Book
 import com.folio.reader.model.Chapter
-import com.folio.reader.model.CloudState
 import com.folio.reader.model.FormattingMode
+import com.folio.reader.model.ParsedEpub
 import com.folio.reader.platform.FolioPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -105,111 +105,52 @@ class BookImporter(
                 val sourceFile = File(filePath)
                 val epubPath = platform.fileSystem.copyToLibrary(sourceFile, bookId)
 
-                // 7. Extract cover
-                println("Import: Extracting cover...")
-                val coverPath = if (parsed.coverData != null) {
-                    val coverFile = File(platform.fileSystem.getBookDir(bookId), "cover.jpg")
-                    coverFile.writeBytes(parsed.coverData!!)
-                    coverFile.absolutePath
-                } else null
-
-                // 8. Create (fresh import) or relink (re-import of a book whose local file
-                //    was lost) the book record.
-                println("Import: Creating book record...")
-                val book = if (existingByHash != null) {
-                    // Relink branch: this file's content hash already matches an existing
-                    // (often cloud-synced) metadata record whose local EPUB was missing — a
-                    // present file returns early above as a duplicate. The file is byte-identical
-                    // to whatever produced that record, so no user-visible metadata actually
-                    // changes here; only local storage artefacts (the freshly re-extracted cover)
-                    // are new. Build the row from the EXISTING record so we never reset reading
-                    // progress or status, never replace addedAt/lastOpenedAt, never drop series or
-                    // cloud/sync state, and never bump updatedAt. A fresh Book() here would reset
-                    // normalized_progress -> 0 and status -> UNREAD and bump updatedAt, letting the
-                    // reset win last-writer-wins sync and wipe progress on every device (bug #3).
-                    // normalizedProgress is a body property, not a constructor arg, so copy() drops
-                    // it — re-apply it explicitly, mirroring Database.mapRowToBook.
-                    existingByHash.copy(
-                        coverPath = coverPath ?: existingByHash.coverPath,
-                        epubHash = hash,
-                        epubFileSize = sourceFile.length(),
-                    ).also { it.updateProgress(existingByHash.normalizedProgress) }
-                } else {
-                    Book(
-                        id = bookId,
-                        title = usableTitle(parsed.metadata.title, sourceFile),
-                        subtitle = parsed.metadata.subtitle,
-                        authors = parsed.metadata.authors,
-                        publisher = parsed.metadata.publisher,
-                        language = parsed.metadata.language,
-                        isbn = parsed.metadata.isbn,
-                        description = parsed.metadata.description,
-                        publicationDate = parsed.metadata.publicationDate,
-                        coverPath = coverPath,
-                        epubHash = hash,
-                        epubFileSize = sourceFile.length(),
-                        addedAt = Clock.System.now(),
-                        totalCharacters = parsed.totalCharacters,
-                        totalWords = parsed.totalWords,
-                        chapterCount = parsed.chapters.size,
-                        formattingMode = parsed.chapters.firstOrNull()?.let { _ -> com.folio.reader.model.FormattingMode.HYBRID } ?: com.folio.reader.model.FormattingMode.HYBRID
-                    )
-                }
-
-                // 9. Update chapters with book ID
-                val chaptersWithBookId = parsed.chapters.map { it.copy(bookId = bookId) }
-
-                // 10. Save to database
-                println("Import: Saving to database...")
-                bookRepository.insertBook(book)
-                bookRepository.insertChapters(bookId, chaptersWithBookId)
-
-                // A fresh import always lands on a real shelf — Main unless the
-                // reader moves it (the manga library's ensureMembership rule).
-                runCatching { collectionRepository?.ensureMembership(bookId) }
-
-                // 11. Index for search — one bulk transaction (150-chapter books
-                // were doing 150 separate commits, hanging the import for minutes).
-                println("Import: Building search index (${chaptersWithBookId.size} chapters)...")
-                val indexEntries = chaptersWithBookId.mapNotNull { chapter ->
-                    val html = parsed.rawHtmlByHref[chapter.href] ?: ""
-                    val text = com.folio.reader.importer.SearchIndexer.extractPlainText(html)
-                    if (text.isBlank()) null
-                    else com.folio.reader.database.ChapterIndexEntry(chapter.id, chapter.spineIndex, chapter.title, text)
-                }
-                
-                // Run indexing in a separate coroutine scope to avoid blocking
-                println("Import: Indexing ${indexEntries.size} chapters in bulk...")
-                searchIndexer.indexChaptersBulk(bookId, indexEntries)
-                println("Import: Search indexing complete")
-
-                // Semantic indexing rides the import path, which is already off the UI
-                // thread, so it adds nothing to the read or scroll path. A no-op when the
-                // embedding model has not been downloaded.
-                embeddingIndexer?.let { indexer ->
-                    // Invalidate a stale index before adding to it. The chunk window is derived
-                    // from the model and can change on an app upgrade without the model id
-                    // changing; when it does, the previously stored vectors describe different
-                    // spans of text than the chunker now produces. Reconciling here is what covers
-                    // the desktop app, which has no background backfill worker and builds its index
-                    // solely through this path. Idempotent and cheap when the recipe is unchanged.
-                    runCatching { indexer.reconcileRecipe() }
-                        .onSuccess { reason -> if (reason != null) println("Import: cleared stale index: $reason") }
-                        .onFailure { println("Import: could not reconcile chunk recipe; indexing anyway: ${it.message}") }
-                    println("Import: Embedding ${indexEntries.size} chapters...")
-                    val result = runCatching { indexer.indexChapters(bookId, indexEntries) }
-                    result.onFailure { it.printStackTrace() }
-                    println("Import: Semantic indexing -> ${result.getOrNull()}")
-                }
+                val book = createBook(bookId, hash, sourceFile, parsed, existingByHash)
+                storeAndIndex(book, parsed)
 
                 println("Import: Successfully imported '${book.title}'")
                 return@withContext Result.success(book)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 println("Import: FAILED - ${e.message}")
                 e.printStackTrace()
                 return@withContext Result.failure(e)
             }
         }
+    }
+
+    private fun createBook(id: String, hash: String, source: File, parsed: ParsedEpub, existing: Book?): Book {
+        val coverPath = parsed.coverData?.let {
+            File(platform.fileSystem.getBookDir(id), "cover.jpg").apply { writeBytes(it) }.absolutePath
+        }
+        // A byte-identical relink retains metadata and reading state; copy() omits the body progress property.
+        if (existing != null) return existing.copy(coverPath = coverPath ?: existing.coverPath,
+            epubHash = hash, epubFileSize = source.length()).also { it.updateProgress(existing.normalizedProgress) }
+        return Book(id = id, title = usableTitle(parsed.metadata.title, source), subtitle = parsed.metadata.subtitle,
+            authors = parsed.metadata.authors, publisher = parsed.metadata.publisher, language = parsed.metadata.language,
+            isbn = parsed.metadata.isbn, description = parsed.metadata.description, publicationDate = parsed.metadata.publicationDate,
+            coverPath = coverPath, epubHash = hash, epubFileSize = source.length(), addedAt = Clock.System.now(),
+            totalCharacters = parsed.totalCharacters, totalWords = parsed.totalWords, chapterCount = parsed.chapters.size,
+            formattingMode = FormattingMode.HYBRID)
+    }
+
+    private suspend fun storeAndIndex(book: Book, parsed: ParsedEpub) {
+        val chapters = parsed.chapters.map { it.copy(bookId = book.id) }
+        bookRepository.insertBook(book)
+        bookRepository.insertChapters(book.id, chapters)
+        runCatching { collectionRepository?.ensureMembership(book.id) }
+
+        // Bulk indexing keeps a long book from incurring a commit per chapter.
+        val entries = chapters.mapNotNull { chapter ->
+            val text = SearchIndexer.extractPlainText(parsed.rawHtmlByHref[chapter.href].orEmpty())
+            if (text.isBlank()) null else com.folio.reader.database.ChapterIndexEntry(chapter.id, chapter.spineIndex, chapter.title, text)
+        }
+        searchIndexer.indexChaptersBulk(book.id, entries)
+        val indexer = embeddingIndexer ?: return
+        // Compare the indexing recipe as well as the model ID before adding new vectors.
+        runCatching { indexer.reconcileRecipe() }.onFailure { println("Import: could not reconcile chunk recipe: ${it.message}") }
+        runCatching { indexer.indexChapters(book.id, entries) }.onFailure { it.printStackTrace() }
     }
 
     suspend fun importMultiple(filePaths: List<String>): List<Result<Book>> {

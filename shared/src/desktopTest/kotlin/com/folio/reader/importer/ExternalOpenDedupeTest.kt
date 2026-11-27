@@ -19,6 +19,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -119,6 +120,33 @@ class ExternalOpenDedupeTest {
         assertTrue(second.isAlreadyInLibrary)
         assertEquals(first.document.id, duplicate.document.id)
         assertEquals(1, documentRepository.observeDocuments().first().size)
+    }
+
+    @Test
+    fun `a mixed batch reports the selected files without opening either document`() = runBlocking {
+        val original = File(root, "original.txt").apply { writeText("A previously read document.") }
+        val existing = assertIs<IncomingContentResult.ImportedDocument>(coordinator.import(original.absolutePath)).document
+        documentRepository.markOpened(existing.id)
+        val openedAt = assertNotNull(documentRepository.getDocument(existing.id)?.lastOpenedAt)
+
+        val copy = File(root, "stage-1.txt").apply { writeBytes(original.readBytes()) }
+        val fresh = File(root, "stage-2.txt").apply { writeText("A new document.") }
+        val broken = File(root, "stage-3.pdf").apply { writeText("Not a PDF.") }
+        val results = coordinator.importManyWithDetails(listOf(
+            IncomingContent(copy.absolutePath, "selected copy.txt"),
+            IncomingContent(fresh.absolutePath, "new notes.txt"),
+            IncomingContent(broken.absolutePath, "broken pages.pdf"),
+        ))
+
+        assertEquals(listOf("selected copy.txt", "new notes.txt", "broken pages.pdf"), results.map { it.filename })
+        assertEquals(existing.id, assertIs<IncomingContentResult.DuplicateDocument>(results[0].result).document.id)
+        assertEquals(existing.title, results[0].libraryTitle)
+        val added = assertIs<IncomingContentResult.ImportedDocument>(results[1].result).document
+        assertIs<IncomingContentResult.Corrupt>(results[2].result)
+        assertEquals("Missing required PDF content signature", results[2].failureReason)
+        assertNull(results[2].libraryTitle)
+        assertNull(documentRepository.getDocument(added.id)?.lastOpenedAt)
+        assertEquals(openedAt, documentRepository.getDocument(existing.id)?.lastOpenedAt)
     }
 
     @Test

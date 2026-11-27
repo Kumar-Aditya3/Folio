@@ -33,6 +33,14 @@ internal data class BookSearchOutcome(
     val annotationResults: List<AnnotationHit>,
 )
 
+internal fun filterBookMetadata(books: List<Book>, query: String): List<Book> {
+    val term = query.trim()
+    if (term.isEmpty()) return books
+    return books.filter { book ->
+        book.title.contains(term, ignoreCase = true) || book.displayAuthor.contains(term, ignoreCase = true)
+    }
+}
+
 /**
  * The book-search execution shared by the full-screen search (opened from the
  * reader) and the library rail search: the same scopes, the same per-section
@@ -51,9 +59,7 @@ internal suspend fun executeBookSearch(
 ): BookSearchOutcome {
     return when (scope) {
         SearchScope.TITLES -> BookSearchOutcome(
-            titleMatches = books.filter {
-                it.title.contains(query, ignoreCase = true) || it.displayAuthor.contains(query, ignoreCase = true)
-            },
+            titleMatches = filterBookMetadata(books, query),
             results = emptyList(),
             annotationResults = emptyList(),
         )

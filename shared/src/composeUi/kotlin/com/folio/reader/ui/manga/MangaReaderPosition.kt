@@ -16,8 +16,9 @@ fun MangaReaderViewModel.pageKey(index: Int): String {
 
 fun MangaReaderViewModel.seekLocal(local: Int) {
         val activeSlot = activeSlot() ?: return
+        if (local !in activeSlot.pages.indices) return
         val combined = activeSlot.startIndex + local
-        onPageChanged(combined)
+        if (mode.value == MangaReaderMode.WEBTOON) onPageChanged(combined)
         seekChannel.trySend(combined)
     }
 

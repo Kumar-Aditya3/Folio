@@ -2,7 +2,6 @@ package com.folio.reader.ui.library
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -14,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,10 +25,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -84,8 +87,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -107,14 +113,20 @@ import com.folio.reader.ui.components.FolioSharedElementsSuppressed
 import com.folio.reader.ui.components.rememberSwapInFlight
 import com.folio.reader.ui.components.folioPageWash
 import com.folio.reader.ui.manga.MangaLibraryRail
+import com.folio.reader.ui.manga.MangaDownloadsChip
+import com.folio.reader.ui.manga.MangaLibraryUpdateNotice
 import com.folio.reader.ui.search.BookHit
 import com.folio.reader.ui.search.BookSearchController
 import com.folio.reader.ui.search.BookSearchResultsList
 import com.folio.reader.ui.search.SearchScope
+import com.folio.reader.ui.search.filterBookMetadata
+import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
-import com.folio.reader.ui.theme.LocalFolioTopInset
+import com.folio.reader.ui.theme.LocalFolioAndroidAppearance
 import com.folio.reader.ui.theme.LocalFolioBarInset
+import com.folio.reader.ui.theme.LocalFolioTopInset
+import com.folio.reader.ui.theme.elements
 import com.folio.reader.ui.theme.folioBarTopInset
 import com.folio.reader.ui.theme.rememberMotionEnabled
 import kotlinx.coroutines.launch
@@ -133,6 +145,14 @@ internal fun libraryModeDisplayIndex(mode: LibraryMode): Int =
 
 internal fun libraryModeAtDisplayIndex(index: Int): LibraryMode =
     libraryModeDisplayOrder.getOrElse(index) { LibraryMode.BOOKS }
+
+internal fun libraryTitleMatches(
+    shelf: List<Book>?,
+    allBooks: List<Book>,
+    query: String,
+    acrossLibrary: Boolean,
+): List<Book>? = (if (acrossLibrary && query.isNotBlank()) allBooks else shelf)
+    ?.let { filterBookMetadata(it, query) }
 
 fun libraryModeFromPersistedName(name: String?): LibraryMode =
     LibraryMode.entries.firstOrNull { it.name == name } ?: LibraryMode.BOOKS
@@ -220,7 +240,8 @@ fun LibraryScreen(
     }
     var sortBy by remember { mutableStateOf(LibraryViewModel.SortBy.LAST_OPENED) }
     var sortAscending by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf(LibraryViewModel.FilterState()) }
+    var filter by rememberSaveable(stateSaver = FilterStateSaver) { mutableStateOf(LibraryViewModel.FilterState()) }
+    var searchTitlesAcrossLibrary by rememberSaveable { mutableStateOf(false) }
     // Selection lives in the view model so the host's system-back handler can
     // clear it instead of falling through and exiting the app.
     val selectedBooks by viewModel.selectedBookIds.collectAsState()
@@ -232,9 +253,7 @@ fun LibraryScreen(
     val shelfCollections by viewModel.collections.collectAsState()
     val selectedCollectionId by viewModel.selectedCollectionId.collectAsState()
     var manageCollectionsOpen by remember { mutableStateOf(false) }
-    // Bulk collections: non-null while the picker is open (the manga/document
-    // picker's `bulkPickerInitial` contract — the value is the shared check set).
-    val bulkCollectionPickerInitial by viewModel.bulkCollectionPickerInitial.collectAsState()
+    val bulkPickerBookIds by viewModel.bulkPickerBookIds.collectAsState()
     var overflowOpen by remember { mutableStateOf(false) }
     var mangaOverflowOpen by remember { mutableStateOf(false) }
     // View mode, sort and (manga) shelf filters live in their own "Display" menu.
@@ -353,12 +372,10 @@ fun LibraryScreen(
     // database read each time this screen recomposes.
     val allSeriesFlow = remember(viewModel) { viewModel.allSeries() }
     val allSeries by allSeriesFlow.collectAsState(initial = emptyList())
-    bulkCollectionPickerInitial?.let { initial ->
-        // The books counterpart of the dialog above: check set = each selected
-        // book's complete collection membership after apply (§5.3's shelf rule).
+    bulkPickerBookIds?.let { ids ->
         BookCollectionPickerDialog(
             collections = shelfCollections,
-            initialSelected = initial,
+            bookCount = ids.size,
             onCreate = { name -> viewModel.createCollection(name) },
             onApply = { viewModel.applyBulkCollections(it) },
             onDismiss = { viewModel.closeBulkPicker() }
@@ -373,7 +390,7 @@ fun LibraryScreen(
     // which is a fresh database read per recomposition of this screen.
     val knownBooksFlow: kotlinx.coroutines.flow.Flow<List<Book>> =
         knownBooks ?: remember(viewModel) { viewModel.allBooks() }
-    val allBooks by knownBooksFlow.collectAsState(initial = emptyList())
+    val allBooks by knownBooksFlow.collectAsState(initial = knownBooks?.value.orEmpty())
     val railScope = rememberCoroutineScope()
     // §5.1: pace captions keyed by book id. Empty unless the host supplied a
     // session repository, so callers that don't want the extra read pay nothing.
@@ -422,6 +439,29 @@ fun LibraryScreen(
     }.collectAsState()
     val mangaMode = libraryMode == LibraryMode.MANGA
     val documentMode = libraryMode == LibraryMode.DOCUMENTS
+    val bookSearchVisible = !mangaMode && !documentMode && bookSearchActive
+    val searchPinned = when (libraryMode) {
+        LibraryMode.BOOKS -> bookSearchActive
+        LibraryMode.MANGA -> mangaSearchActive
+        LibraryMode.DOCUMENTS -> documentSearchActive
+    }
+    val showFormatSwitch = mangaContent != null || documentLibraryViewModel != null
+    val androidShelf = showFormatSwitch && LocalFolioAndroidAppearance.current
+    var categoriesExpanded by rememberSaveable { mutableStateOf(false) }
+    val activeCategory = if (!androidShelf) null else when (libraryMode) {
+        LibraryMode.BOOKS -> shelfCollections.firstOrNull { it.id == selectedCollectionId }?.name
+        LibraryMode.DOCUMENTS -> documentCategories.firstOrNull { it.id == selectedDocumentCategory }?.name
+        LibraryMode.MANGA -> mangaLibraryViewModel?.let { model ->
+            val categories by model.categories.collectAsState()
+            val id by model.selectedCategoryId.collectAsState()
+            categories.firstOrNull { it.id == id }?.name
+        }
+    }
+    var shelfToolsOpen by remember(libraryMode) { mutableStateOf(false) }
+    val closeDocumentSearch = {
+        documentLibraryViewModel?.setQuery("")
+        onDocumentSearchActiveChange(false)
+    }
 
     // System back clears a bulk selection before it can do anything else. The
     // handlers are claimed here — inside the screen that shows the selection
@@ -445,52 +485,27 @@ fun LibraryScreen(
     // keeps the gesture from ever falling through to that pop. One per mode, matching the
     // mode whose rail is open.
     com.folio.reader.ui.components.FolioBackHandler(
-        enabled = !mangaMode && !documentMode && bookSearchActive
+        enabled = bookSearchVisible
     ) { onBookSearchActiveChange(false) }
     com.folio.reader.ui.components.FolioBackHandler(
         enabled = documentMode && documentSearchActive
-    ) { onDocumentSearchActiveChange(false) }
+    ) { closeDocumentSearch() }
     com.folio.reader.ui.components.FolioBackHandler(
         enabled = mangaMode && mangaSearchActive
     ) { onMangaSearchActiveChange(false) }
 
     // Opening a title filter must not load vectors or start an inference session.
-    com.folio.reader.ui.search.BookSearchSession(bookSearchController, bookSearchActive)
-    LaunchedEffect(bookSearchActive, allBooks.isNotEmpty()) {
+    com.folio.reader.ui.search.BookSearchSession(bookSearchController, bookSearchVisible)
+    LaunchedEffect(bookSearchVisible, allBooks.isNotEmpty()) {
         val controller = bookSearchController ?: return@LaunchedEffect
-        if (bookSearchActive && allBooks.isNotEmpty() && controller.scope != SearchScope.TITLES &&
+        if (bookSearchVisible && allBooks.isNotEmpty() && controller.scope != SearchScope.TITLES &&
             controller.query.isNotBlank() && !controller.searching &&
             (controller.query != controller.resultQuery || controller.scope != controller.resultScope)) {
             controller.runSearch(controller.query, controller.scope, allBooks, railScope)
         }
     }
-    // The masthead collapses off whatever the shelf below it consumed, so the grid
-    // dissolves into the bar the way Home's hero does instead of sliding under a
-    // fixed slab of chrome.
     val headerState = com.folio.reader.ui.components.rememberFolioHeaderState()
-    // The collapse offset is a `rememberSaveable` accumulator, so returning to Library from Home
-    // restores whatever value it held — and `FolioTopBar` multiplies the rail's height/alpha by
-    // (1 - collapse), so a restored-collapsed bar comes back folded to zero height over reserved
-    // inset: the "search bar is blank space until I scroll" report. It only re-synced on the next
-    // scroll event. Expanding on (re)entry, and whenever the search rail opens, keeps the bar
-    // present. The masthead title rides the same collapse, which is why the old blanket per-mode
-    // reset was removed; keying this on entry/search-open (not every recomposition) avoids the
-    // title snapping around under a mode switch.
-    LaunchedEffect(Unit) { headerState.reset() }
-    // Reset (expand) whenever any search opens OR closes. The masthead is pinned
-    // (non-collapsing) while a search is active — see `searchPinned` below — so any
-    // collapse the nested-scroll accumulated under it must not snap in when the field
-    // closes, and a search always opens with its full rail showing.
-    LaunchedEffect(bookSearchActive, mangaSearchActive, documentSearchActive) { headerState.reset() }
-    // The collapse is a sticky accumulator shared by all three shelves. v1.2.11
-    // reset it on every mode switch so an incoming shelf could not arrive with its
-    // rail folded under the bar — but the collapse also drives the masthead title's
-    // scale (FolioChrome.FolioBarTitle scales 1.0 → 0.84), so that blanket reset
-    // snapped the title back to full size on every switch and left it there: the
-    // "Documents changed the masthead and it persisted back into Books/Manga"
-    // report. The masthead now stays where the reader put it and simply follows
-    // the shelf's own scroll, so the type never resizes under a mode switch. The
-    // rail stays reachable because the switch rides inside each mode's own rail.
+    LaunchedEffect(searchPinned) { headerState.reset() }
     // A green tick with a red "1" on it was the loudest object in the bar and said
     // nothing a reader can act on. The badge now appears only when sync actually
     // wants attention.
@@ -501,53 +516,22 @@ fun LibraryScreen(
             (syncState.pendingUploadCount + syncState.pendingDownloadCount) > 0
         )
 
-    // The rail: the Books/Manga/Documents switch, then that mode's filters, on one
-    // scrollable row. Built here so the masthead can fold it away as a unit.
-    // Measured on the content, not the folding box the masthead wraps it in — that
-    // one reports a shrinking height as the shelf scrolls, by design.
-    //
-    // Cached per mode rather than one shared value, because a shared value survives
-    // the switch by exactly the one layout pass that matters: the incoming shelf is
-    // measured under the *outgoing* mode's rail height and jumps when the new rail
-    // reports its own. That hop was the reported "layout changes for a split second".
-    //
-    // Only the *filter* rail's height is recorded here. The search rail is measured too —
-    // the same `Box.onSizeChanged` wraps both — but its reading is deliberately dropped:
-    // see [shelfInset] for why the shelf must not move when a search field opens over it.
     val railPxByMode = remember { mutableStateMapOf<LibraryMode, Int>() }
-    // The search rail's real height, measured while a book search is open. `railPxByMode`
-    // deliberately freezes to the *filter* rail's height so the grid does not slide when the
-    // field opens over it (see [shelfInset]); but the search results list replaces the shelf and
-    // sits under this taller rail, so it needs the real height as its top inset or the masthead
-    // overlaps its first rows.
-    var searchRailPx by remember { mutableStateOf(0) }
-    // The last measured (non-search) rail height, persisted across tab switches. `railPxByMode` is
-    // a plain `remember`, so it resets to empty every time the Library destination re-composes on
-    // re-entry from Home/Stats; the shelf inset then falls back to 0 for one frame and the whole
-    // grid — masthead rail included — visibly jumps down once the rail measures itself. Seeding the
-    // fallback from a `rememberSaveable` (which survives the nav save/restore) removes that jump.
+    val searchRailPxByMode = remember { mutableStateMapOf<LibraryMode, Int>() }
+    var formatRailPx by remember { mutableStateOf(0) }
     var lastRailPx by rememberSaveable { mutableStateOf(0) }
     val railContent: (@Composable () -> Unit)? = when (libraryMode) {
         LibraryMode.MANGA -> mangaLibraryViewModel?.let { mangaVm -> ({
-            // Manga's chrome, in the same slot the other two modes use. It used to
-            // be a row pinned inside the shelf, which is why entering Manga changed
-            // the header's structure and the incoming grid had to be re-laid out.
-            // Same gate as the Books rail: the search field is taller than the chips row it
-            // replaces, and letting that height reach the shelf offset slides the shelf down
-            // when search opens. See [shelfInset].
-            Box(
-                Modifier.onSizeChanged {
-                    if (!mangaSearchActive) { railPxByMode[libraryMode] = it.height; lastRailPx = it.height }
-                }
-            ) {
-                Column {
+            Column {
                 MangaLibraryRail(
                     viewModel = mangaVm,
                     searchActive = mangaSearchActive,
                     onSearchActiveChange = onMangaSearchActiveChange,
                     sourcesAvailable = mangaSourcesAvailable,
                     onOpenDownloads = onOpenMangaDownloads,
-                    leading = { LibraryModeSwitch(libraryMode, onLibraryModeChange) },
+                    leading = null,
+                    showUpdateNotice = !androidShelf,
+                    verticalCategories = androidShelf,
                 )
                 if (mangaSearchActive) {
                     val searchScope by mangaVm.searchScope.collectAsState()
@@ -555,35 +539,19 @@ fun LibraryScreen(
                     val categoryId by mangaVm.selectedCategoryId.collectAsState()
                     val filters by mangaVm.activeFilters.collectAsState()
                     val shelf = categories.firstOrNull { it.id == categoryId }?.name ?: "Current category"
+                    val summary = if (searchScope == com.folio.reader.ui.manga.MangaSearchScope.SOURCES)
+                        "Installed sources in the selected languages. Library categories and filters do not apply."
+                    else "Titles in $shelf" + if (filters.isEmpty()) "." else ". Filters: ${filters.joinToString { it.label }}."
                     Text(
-                        if (searchScope == com.folio.reader.ui.manga.MangaSearchScope.SOURCES)
-                            "Installed sources in the selected languages. Library categories and filters do not apply."
-                        else "Titles in $shelf" + if (filters.isEmpty()) "." else ". Filters: ${filters.joinToString { it.label }}.",
+                        summary,
                         Modifier.padding(horizontal = FolioTokens.gutter, vertical = 4.dp),
                         style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
                     )
                 }
-                }
             }
         }) }
         LibraryMode.DOCUMENTS -> ({
-            // One rail, exactly like Books and Manga: the switch leads the
-            // category chips, so no mode stacks its categories below the
-            // selector. While searching, the chips give way to the field but
-            // the switch stays at the head of the row.
-            // Same gate again. The document rail keeps the switch at the head of the row while
-            // searching, so its height changes less than the Book rail's — but it still
-            // changes, and the shelf must not move. See [shelfInset].
-            Box(
-                Modifier.onSizeChanged {
-                    if (!documentSearchActive) { railPxByMode[libraryMode] = it.height; lastRailPx = it.height }
-                }
-            ) {
-                // The masthead extends to make way: the search rail grows downward from the
-                // bar (expandVertically from the top) while the chips collapse upward, so
-                // opening search reads as the field sliding down, not the chrome jumping.
-                // Books and Manga do the same.
-                AnimatedContent(
+            AnimatedContent(
                     targetState = documentSearchActive && documentLibraryViewModel != null,
                     transitionSpec = {
                         (fadeIn(tween(FolioTokens.motionFast.toInt())) +
@@ -595,21 +563,13 @@ fun LibraryScreen(
                 ) { search ->
                 if (search && documentLibraryViewModel != null) {
                     LibrarySearchRail(
-                        switch = { LibraryModeSwitch(libraryMode, onLibraryModeChange) },
                         query = documentState.query,
                         onQueryChange = { documentLibraryViewModel?.setQuery(it) },
                         placeholder = "Search document metadata",
                         scopeSummary = "Title, filename, author, description and file type in " +
                             (documentCategories.firstOrNull { it.id == selectedDocumentCategory }?.name ?: "the current category") +
                             (documentState.formatFilter?.let { ". Format: ${it.name}" } ?: "") + ". Not document text.",
-                        onClose = {
-                            // The document grid's query flow filters as long as the
-                            // text is non-blank, so closing the field clears it —
-                            // otherwise the shelf would stay filtered with no field
-                            // on screen to explain why.
-                            documentLibraryViewModel?.setQuery("")
-                            onDocumentSearchActiveChange(false)
-                        },
+                        onClose = closeDocumentSearch,
                     )
                 } else {
                     com.folio.reader.ui.components.FolioCategoryRail(
@@ -622,30 +582,14 @@ fun LibraryScreen(
                         onRename = { id, name -> documentLibraryViewModel?.renameCategory(id, name) },
                         onDelete = { documentLibraryViewModel?.deleteCategory(it) },
                         onEdit = { manageDocumentCategories = true },
-                        leading = { LibraryModeSwitch(libraryMode, onLibraryModeChange) },
+                        vertical = androidShelf,
                     )
-                }
                 }
             }
         })
         LibraryMode.BOOKS -> ({
-            // Only the filter rail's height is recorded. `onSizeChanged` fires for whichever
-            // branch is composed, so gating on `!bookSearchActive` is what keeps the taller
-            // search rail out of the shelf's offset — see [shelfInset]. Without the gate the
-            // measurement is overwritten the moment search opens and the whole grid slides
-            // down by the difference.
-            Box(
-                Modifier.onSizeChanged {
-                    if (!bookSearchActive) { railPxByMode[libraryMode] = it.height; lastRailPx = it.height }
-                    else searchRailPx = it.height
-                }
-            ) {
-                val controller = bookSearchController
-                // The masthead extends to make way: the search rail grows downward from the
-                // bar (expandVertically from the top) while the chips collapse upward, so
-                // opening search reads as the field sliding down, not the chrome jumping.
-                // Documents and Manga do the same.
-                AnimatedContent(
+            val controller = bookSearchController
+            AnimatedContent(
                     targetState = bookSearchActive && controller != null,
                     transitionSpec = {
                         (fadeIn(tween(FolioTokens.motionFast.toInt())) +
@@ -657,15 +601,15 @@ fun LibraryScreen(
                 ) { search ->
                 if (search && controller != null) {
                     Column(Modifier.fillMaxWidth()) {
+                        val titleBooks = if (searchTitlesAcrossLibrary) allBooks else books.orEmpty()
                         LibrarySearchRail(
-                            switch = { LibraryModeSwitch(libraryMode, onLibraryModeChange) },
                             query = controller.query,
                             onQueryChange = { q ->
                                 controller.runSearch(q, controller.scope,
-                                    if (controller.scope == SearchScope.TITLES) books.orEmpty() else allBooks, railScope)
+                                    if (controller.scope == SearchScope.TITLES) titleBooks else allBooks, railScope)
                             },
-                            placeholder = if (controller.scope == SearchScope.TITLES) "Filter titles and authors" else "Search ${controller.scope.label.lowercase()}",
-                            scopeSummary = com.folio.reader.ui.search.bookSearchScopeDescription(
+                            placeholder = "Search ${controller.scope.label.lowercase()}",
+                             scopeSummary = com.folio.reader.ui.search.bookSearchScopeDescription(
                                 controller.scope,
                                 shelfCollections.firstOrNull { it.id == selectedCollectionId }?.name ?: "Current shelf",
                                 buildList {
@@ -678,19 +622,21 @@ fun LibraryScreen(
                                     if (filter.lastReadAfter != null || filter.lastReadBefore != null) add("last read")
                                     if (filter.completionDateAfter != null || filter.completionDateBefore != null) add("completion date")
                                 },
-                            ),
+                                titlesAcrossLibrary = searchTitlesAcrossLibrary,
+                             ),
                             onClose = { onBookSearchActiveChange(false) },
-                            // The scope selector lives on the field's own search icon:
-                            // a chip row below the field folded out of sight on phones,
-                            // which is how Titles/Content/Highlights/Notes ended up
-                            // undiscoverable. The dropdown cannot scroll away.
-                            scopeOptions = SearchScope.entries.map { it.label },
-                            scopeSelected = SearchScope.entries.indexOf(controller.scope).coerceAtLeast(0),
+                            scopeOptions = listOf("Titles & authors / This shelf", "Titles & authors / All books") +
+                                SearchScope.entries.drop(1).map { it.label },
+                            scopeSelected = if (controller.scope == SearchScope.TITLES) {
+                                if (searchTitlesAcrossLibrary) 1 else 0
+                            } else controller.scope.ordinal + 1,
                             onScopeSelect = { index ->
+                                val scope = SearchScope.entries[(index - 1).coerceAtLeast(0)]
+                                if (scope == SearchScope.TITLES) searchTitlesAcrossLibrary = index == 1
                                 controller.runSearch(
                                     controller.query,
-                                    SearchScope.entries[index],
-                                    if (SearchScope.entries[index] == SearchScope.TITLES) books.orEmpty() else allBooks,
+                                    scope,
+                                    if (scope == SearchScope.TITLES && !searchTitlesAcrossLibrary) books.orEmpty() else allBooks,
                                     railScope,
                                 )
                             },
@@ -754,92 +700,61 @@ fun LibraryScreen(
                         onReorderCollections = { viewModel.reorderCollections(it) },
                         onRenameCollection = { id, name -> viewModel.renameCollection(id, name) },
                         onDeleteCollection = { viewModel.deleteCollection(it) },
-                        leading = if (mangaContent != null || documentLibraryViewModel != null) {
-                            ({ LibraryModeSwitch(libraryMode, onLibraryModeChange) })
-                        } else {
-                            null
-                        },
+                        verticalCategories = androidShelf,
                     )
-                }
                 }
             }
         })
     }
 
-    // Published rather than imposed, exactly like LocalFolioBarInset at the bottom
-    // edge: the shelves add it to their own contentPadding so their first row clears
-    // the glass while everything past it scrolls underneath. It is a function of the
-    // mode rather than one value, because a swap has two layers alive at once and the
-    // one still fading out must keep *its own* rail's height — hand it the newly
-    // selected mode's and it re-pads and slides under the incoming chrome, which is
-    // the flash at the start of a switch. The fallback to any measured rail is exact
-    // here: all three rails are one row of the same chips.
     val shelfDensity = LocalDensity.current
-    // ### The rail height, and why the search field's is not part of it
-    //
-    // The rail genuinely is taller while searching: on a phone the field and the
-    // Books/Manga/Documents switch stack into two rows instead of one. Feeding that taller
-    // number into the shelf's top padding slid the whole grid down by the difference the
-    // instant search was opened. Measured on the device — switch row y 269px → 407px, every
-    // cover following at +156px — the row that had been fully visible was cut off at the
-    // bottom edge and the shelf below the chrome read as **blank**. That is the report
-    // "tapping the Library search icon blanks the book grid", and it is a layout shift, not
-    // data loss: all eight books were present the whole time, just pushed under the fold.
-    // (It has been misdiagnosed once as an empty library, which is why the numbers above are
-    // recorded here rather than left as a claim.)
-    //
-    // Keeping it out is also the right behaviour on its own terms. The search field is chrome
-    // the reader opened *over* the shelf; the shelf is not a new page and has no reason to
-    // move when a field appears. Holding the non-searching height means the grid stays exactly
-    // where it was and the field overlays it — what the reader asked for: *"things should stay
-    // when search is tapped and it's empty."*
-    //
-    // Enforced at the measurement site (each rail's `onSizeChanged` writes only when its own
-    // search is inactive), so there is one place per mode that decides this and no second
-    // map to keep in sync.
+    val mastheadInset = folioBarTopInset()
     val shelfInset: @Composable (LibraryMode) -> Dp = { mode ->
-        folioBarTopInset(
-            with(shelfDensity) {
-                // The fallback to any measured rail stays: it covers the first frame, before
-                // this mode's filter rail has reported a height. Every rail is at least one
-                // row of the same chips and the switch, so a close approximation for one frame
-                // beats a shelf that starts at the top edge and then jumps down.
-                (railPxByMode[mode] ?: railPxByMode.values.firstOrNull() ?: lastRailPx).toDp()
-            }
-        )
+        val searchHeight = searchRailPxByMode[mode].takeIf { searchPinned && mode == libraryMode }
+        val railHeight = searchHeight ?: railPxByMode[mode] ?: lastRailPx
+        val controlsHeight = with(shelfDensity) { railHeight.toDp() }
+        val formatHeight = if (showFormatSwitch) with(shelfDensity) { formatRailPx.toDp() }.coerceAtLeast(48.dp) else 0.dp
+        folioBarTopInset(formatHeight + controlsHeight)
     }
 
-    // The masthead is pinned (does not collapse) while any search is active. The search
-    // rail is much taller than the 56dp collapse range, so letting it fold folds the whole
-    // rail while the list only scrolls 56px — leaving a reserved-inset gap under the
-    // collapsed bar ("just empty space"). Pinning keeps the field + tabs on screen and the
-    // results flush beneath them. Normal (non-search) collapse is unaffected.
-    val searchPinned = bookSearchActive || mangaSearchActive || documentSearchActive
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        // One bar retains its material and action layout when selection expands the controls.
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val overflowInMast = androidShelf && maxWidth >= 358.dp + 130.dp * (shelfDensity.fontScale - 1f).coerceAtLeast(0f)
+        val sidebarWidth = libraryCategoryWidth(maxWidth)
         val selectionActive = documentMode && documentSelectionActive || mangaMode && mangaSelActive ||
             !mangaMode && !documentMode && isSelectionMode
-        com.folio.reader.ui.components.FolioTopBar(
-            title = when {
-                documentMode && documentSelectionActive -> "${selectedDocumentIds.size} selected"
-                mangaMode && mangaSelActive -> "${mangaSelIds.size} selected"
-                !mangaMode && !documentMode && isSelectionMode -> "${selectedBooks.size} selected"
-                else -> "Library"
-            },
-            collapse = if (searchPinned) 0f else headerState.collapse,
-            modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
-            navigationIcon = if (selectionActive) ({
-                IconButton(onClick = {
-                    when {
-                        documentMode -> documentLibraryViewModel?.clearSelection()
-                        mangaMode -> mangaLibraryViewModel?.clearSelection()
-                        else -> viewModel.clearSelection()
-                    }
-                }) { Icon(Icons.Filled.Close, contentDescription = "Clear selection") }
-            }) else null,
-            rail = railContent,
-            actions = {
+        LaunchedEffect(searchPinned, selectionActive) { if (searchPinned || selectionActive) shelfToolsOpen = false }
+        val barTitle = when {
+            documentMode && documentSelectionActive -> "${selectedDocumentIds.size} selected"
+            mangaMode && mangaSelActive -> "${mangaSelIds.size} selected"
+            !mangaMode && !documentMode && isSelectionMode -> "${selectedBooks.size} selected"
+            else -> "Library"
+        }
+        val clearSelection: @Composable () -> Unit = {
+            IconButton(onClick = {
+                when {
+                    documentMode -> documentLibraryViewModel?.clearSelection()
+                    mangaMode -> mangaLibraryViewModel?.clearSelection()
+                    else -> viewModel.clearSelection()
+                }
+            }) { Icon(Icons.Filled.Close, contentDescription = "Clear selection") }
+        }
+        val quickActions: @Composable () -> Unit = {
+            IconButton(onClick = {
+                when (libraryMode) {
+                    LibraryMode.MANGA -> onMangaSearchClick()
+                    LibraryMode.DOCUMENTS -> if (documentSearchActive) closeDocumentSearch() else onSearchClick()
+                    LibraryMode.BOOKS -> onSearchClick()
+                }
+            }) { Icon(Icons.Filled.Search, contentDescription = "Search") }
+            IconButton(onClick = {
+                when (libraryMode) {
+                    LibraryMode.BOOKS -> onImportClick()
+                    LibraryMode.DOCUMENTS -> onDocumentImportClick()
+                    LibraryMode.MANGA -> onMangaImportClick()
+                }
+            }) { Icon(Icons.Filled.Add, contentDescription = "Import") }
+        }
+        val selectionActions: @Composable () -> Unit = {
                 when {
                     documentMode && documentSelectionActive -> {
                         IconButton(onClick = {
@@ -910,47 +825,27 @@ fun LibraryScreen(
                         }
 
                     }
-                    else -> {
-                    if (syncState != null && syncNeedsAttention) {
-                        com.folio.reader.ui.components.SyncStatusBadge(
-                            syncState = syncState,
-                            onClick = onSyncNow
-                        )
-                    }
-                    // One search contract for every shelf: the icon toggles the
-                    // mode's rail search (manga routes through its own callback).
-                    // Documents used to disable this icon because their field was
-                    // permanently on the rail; the unified search gives them the
-                    // same toggle the other two modes have.
-                    IconButton(onClick = {
-                        when (libraryMode) {
-                            LibraryMode.MANGA -> onMangaSearchClick()
-                            else -> onSearchClick()
-                        }
-                    }) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search")
-                    }
-                    IconButton(onClick = {
-                        when (libraryMode) {
-                            LibraryMode.BOOKS -> onImportClick()
-                            LibraryMode.DOCUMENTS -> onDocumentImportClick()
-                            LibraryMode.MANGA -> onMangaImportClick()
-                        }
-                    }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Import")
-                    }
-                    // Settings moved into the overflow. Five action slots plus the mark
-                    // left the masthead ~80dp for its own name, which is how "Library"
-                    // became "Lib…"; a destination belongs in a menu, not on the rail.
-                    // Display: how the shelf is drawn and ordered. Splitting this out
-                    // of the overflow is what got both menus back to a readable length.
-                    Box {
-                        IconButton(onClick = {
-                            when (libraryMode) {
-                                LibraryMode.BOOKS, LibraryMode.DOCUMENTS -> displayOpen = true
-                                LibraryMode.MANGA -> mangaDisplayOpen = true
-                            }
-                        }) {
+                    else -> Unit
+                }
+        }
+        val syncAction: @Composable () -> Unit = {
+            if (syncState != null && syncNeedsAttention) {
+                com.folio.reader.ui.components.SyncStatusBadge(syncState = syncState, onClick = onSyncNow)
+            }
+        }
+        val displayAction: @Composable (Boolean) -> Unit = { labelled ->
+                     Box {
+                         val open = {
+                             when (libraryMode) {
+                                 LibraryMode.BOOKS, LibraryMode.DOCUMENTS -> displayOpen = true
+                                 LibraryMode.MANGA -> mangaDisplayOpen = true
+                             }
+                         }
+                         if (labelled) TextButton(onClick = open) {
+                             Icon(Icons.Filled.Tune, null, Modifier.size(18.dp))
+                             Spacer(Modifier.width(8.dp))
+                             Text(if (libraryMode == LibraryMode.BOOKS) "Display and sort" else "Display, sort and filters")
+                         } else IconButton(onClick = open) {
                             Icon(Icons.Filled.Tune, contentDescription = "Display and sort")
                         }
                         when (libraryMode) {
@@ -1109,19 +1004,16 @@ fun LibraryScreen(
                         }
                     }
                     }
-                    // Overflow: destinations and one-off actions only.
-                    Box {
-                        if (!documentMode || showSettingsAction) {
-                            IconButton(onClick = { if (mangaMode) mangaOverflowOpen = true else overflowOpen = true }) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "More")
-                            }
-                        } else {
-                            // The kebab's slot is reserved even when its menu is
-                            // empty (Android documents, whose only entry would be
-                            // Settings): without it the title box widens by one
-                            // icon, "Library" steps back up the type ladder, and
-                            // the documents masthead reads as a different screen
-                            // from the books and manga ones.
+        }
+        val overflowAction: @Composable () -> Unit = {
+                     Box {
+                         if (!documentMode || showSettingsAction) {
+                             IconButton(onClick = {
+                                 if (mangaMode) mangaOverflowOpen = true else overflowOpen = true
+                             }) {
+                                 Icon(Icons.Filled.MoreVert, contentDescription = "More")
+                             }
+                          } else if (!androidShelf) {
                             Spacer(Modifier.width(48.dp))
                         }
                         if (mangaMode) {
@@ -1225,18 +1117,60 @@ fun LibraryScreen(
                                 }
                             }
                         }
-                    }
-
-                    }
+                     }
+        }
+        val publishRailHeight = Modifier.onSizeChanged { size ->
+            if (searchPinned) searchRailPxByMode[libraryMode] = size.height
+            else {
+                railPxByMode[libraryMode] = size.height
+                lastRailPx = size.height
+            }
+        }
+        com.folio.reader.ui.components.FolioTopBar(
+            title = barTitle,
+            collapse = if (showFormatSwitch || searchPinned) 0f else headerState.collapse,
+            modifier = Modifier.align(Alignment.TopCenter).zIndex(3f).then(
+                 if (androidShelf) Modifier.semantics { paneTitle = "Library" } else Modifier
+            ),
+            navigationIcon = if (selectionActive) clearSelection else null,
+            actions = {
+                if (selectionActive) {
+                     if (!androidShelf) selectionActions()
+                } else {
+                     if (!androidShelf) syncAction()
+                    quickActions()
+                     if (!androidShelf) displayAction(false)
+                     if (!androidShelf || overflowInMast) overflowAction()
                 }
             },
+             rail = if (androidShelf) null else ({
+                Column {
+                    if (showFormatSwitch) {
+                        LibraryModeSwitch(libraryMode, onLibraryModeChange, Modifier.onSizeChanged { formatRailPx = it.height }
+                            .padding(horizontal = FolioTokens.gutter))
+                    }
+                    Box(publishRailHeight) { railContent?.invoke() }
+                }
+            }),
         )
+        if (androidShelf && shelfToolsOpen && !selectionActive && !searchPinned) {
+            com.folio.reader.ui.components.FolioDialog(true, { shelfToolsOpen = false }, title = "Shelf tools") {
+                if (!documentMode && (!mangaMode || mangaLibraryViewModel != null)) {
+                    Row(Modifier.padding(horizontal = FolioTokens.gutter)) {
+                        if (mangaMode) mangaLibraryViewModel?.let { MangaDownloadsChip(it, onOpenMangaDownloads) }
+                        else FilterDropdown(filter, allSeries, onFilterChange = { filter = it })
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = FolioTokens.gutter, vertical = 6.dp))
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = FolioTokens.gutter),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { displayAction(true) }
+                    syncAction()
+                    if (!overflowInMast) overflowAction()
+                }
+            }
+        }
 
-        // The shelf passes its scroll up to the masthead through nested scroll, so no
-        // grid or list had to hoist its own state to get the collapse. It now runs
-        // full-bleed to the top of the window with the masthead floating over it —
-        // the only arrangement in which there is anything behind the glass to see.
-        //
         // A short dissolve between the shelves. The hard cut read as a jump, and the
         // slide + scale + SizeTransform the §17 pass put in its place read worse: the
         // chrome above the shelf is *shared*, so a swap has to leave the page exactly
@@ -1247,6 +1181,7 @@ fun LibraryScreen(
         // Scroll and selection ride the saveable state holder, so each shelf returns
         // exactly where it was; only the dissolve is animated.
         val shelfStateHolder = rememberSaveableStateHolder()
+        val bookGridScroll = rememberSaveable(selectedCollectionId, saver = LazyGridState.Saver) { LazyGridState() }
         val swapMotion = rememberMotionEnabled()
         // SizeTransform is opt-in per swap and gated on the two shelves' item
         // counts: the re-column failure above is a function of how many rows the
@@ -1258,39 +1193,21 @@ fun LibraryScreen(
             books?.size ?: 0,
             documentState.items.size,
         )
-        CompositionLocalProvider(
-            LocalFolioTopInset provides shelfInset(libraryMode),
-            // The rim's motion feed, published exactly where the connection that
-            // measures it is attached. Home's hero publishes nothing — its collapse
-            // comes from a list offset, not from consumed scroll deltas, so a rate
-            // derived there would be a rate of something else. Both platforms render
-            // this screen, so both couple identically; this is not a platform
-            // capability, and the rim already travels on desktop today.
-            LocalFolioScrollVelocity provides headerState.velocity,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .nestedScroll(headerState.nestedScrollConnection)
-                    // §16: the shelf (books grid, documents, manga, or the stats
-                    // hub when embedded here) is the backdrop the masthead and
-                    // capsule blur. One box, one source — never the grids
-                    // themselves, so a swap dissolves inside a single registered
-                    // backdrop instead of registering two.
-                    .folioBackdropSource().folioPageWash(),
-            ) {
+        val shelfContent: @Composable (Modifier) -> Unit =
+            { modifier ->
                 AnimatedContent(
                     targetState = libraryMode,
+                    modifier = modifier,
                     transitionSpec = {
                         folioFadeSwap(
                             swapMotion,
                             sizeTransform = folioSwapSizeTransform()
-                                .takeIf { folioSizeTransformEligible(shelfItemCount) },
+                                .takeIf { !androidShelf && folioSizeTransformEligible(shelfItemCount) },
                         )
                     },
                     label = "shelf swap",
                 ) { mode ->
-                    CompositionLocalProvider(LocalFolioTopInset provides shelfInset(mode)) {
+                    CompositionLocalProvider(LocalFolioTopInset provides if (androidShelf) 0.dp else shelfInset(mode)) {
                         // Only ever render the shelf whose mode matches the *current* selection.
                         // AnimatedContent keeps the outgoing mode composed and visible through the
                         // cross-fade, while the masthead rail switches to the new mode immediately —
@@ -1331,134 +1248,144 @@ fun LibraryScreen(
                                         documentLibraryViewModel?.setFormatFilter(null)
                                     },
                                 )
-                            }
-                            LibraryMode.BOOKS -> shelfStateHolder.SaveableStateProvider("books") {
-                                // Searching the shelf: the Titles scope filters the grid in
-                                // place; every other scope replaces the shelf with the same
-                                // hit list the full-screen search renders, so one interaction
-                                // covers both surfaces.
-                                val controller = bookSearchController
-                                if (bookSearchActive && controller != null && controller.scope != SearchScope.TITLES) {
-                                    // This list sits under the *search* rail, which is taller than
-                                    // the filter rail `shelfInset` (the grid's inset) is frozen to.
-                                    // Override the top inset with the search rail's measured height
-                                    // so the masthead does not cover the first results.
-                                    val searchInset = folioBarTopInset(
-                                        with(shelfDensity) {
-                                            (if (searchRailPx > 0) searchRailPx
-                                            else railPxByMode[LibraryMode.BOOKS] ?: 0).toDp()
-                                        }
-                                    )
-                                    CompositionLocalProvider(LocalFolioTopInset provides searchInset) {
-                                        Box(Modifier.fillMaxSize()) {
-                                            BookSearchResultsList(
-                                                query = controller.query,
-                                                scope = controller.scope,
-                                                titleMatches = controller.titleMatches,
-                                                results = controller.results,
-                                                annotationResults = controller.annotationResults,
-                                                // The rail already explains a floor-rejected result
-                                                // above the list; the list must not contradict it with
-                                                // "No matches", which says something else about the
-                                                // same empty answer.
-                                                 noStrongMatch = controller.noStrongMatch,
-                                                 searching = controller.searching,
-                                                 semanticUnavailable = controller.semanticUnavailable,
-                                                 failure = controller.failure,
-                                                 resultQuery = controller.resultQuery,
-                                                 resultScope = controller.resultScope,
-                                                 resultMode = controller.resultMode,
-                                                 listState = controller.state.listState,
-                                                 expandedKeyState = controller.state.expandedKeyState,
-                                                 onOpenTitle = onBookDetailClick,
-                                                 onOpenHit = onOpenBookHit,
-                                                 modifier = Modifier.fillMaxSize(),
+                             }
+                             LibraryMode.BOOKS -> shelfStateHolder.SaveableStateProvider("books") {
+                                 val controller = bookSearchController
+                                 if (bookSearchVisible && controller != null && controller.scope != SearchScope.TITLES) {
+                                     val searchInset = LocalFolioTopInset.current
+                                     Box(Modifier.fillMaxSize()) {
+                                         BookSearchResultsList(
+                                             query = controller.query,
+                                             scope = controller.scope,
+                                             titleMatches = controller.titleMatches,
+                                             results = controller.results,
+                                             annotationResults = controller.annotationResults,
+                                             noStrongMatch = controller.noStrongMatch,
+                                             searching = controller.searching,
+                                             semanticUnavailable = controller.semanticUnavailable,
+                                             failure = controller.failure,
+                                             resultQuery = controller.resultQuery,
+                                             resultScope = controller.resultScope,
+                                             resultMode = controller.resultMode,
+                                             listState = controller.state.listState,
+                                             expandedKeyState = controller.state.expandedKeyState,
+                                             onOpenTitle = onBookDetailClick,
+                                             onOpenHit = onOpenBookHit,
+                                             modifier = Modifier.fillMaxSize(),
+                                         )
+                                         if (controller.searching) {
+                                             androidx.compose.material3.LinearProgressIndicator(
+                                                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(top = searchInset),
+                                                 color = FolioTheme.colors.accentProgress,
+                                                 trackColor = FolioTheme.colors.accentProgress.copy(alpha = 0.18f),
                                              )
-                                            // Indeterminate line while a content/annotation search
-                                            // runs, so a slow query reads as "working", not "no
-                                            // results". Offset by `searchInset` so it sits *below*
-                                            // the floating glass masthead — pinned to TopCenter with
-                                            // no offset it rendered behind the bar and was invisible,
-                                            // which is why the indicator never appeared.
-                                            if (controller.searching) {
-                                                androidx.compose.material3.LinearProgressIndicator(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .align(Alignment.TopCenter)
-                                                        .padding(top = searchInset),
-                                                    color = FolioTheme.colors.accentProgress,
-                                                    trackColor = FolioTheme.colors.accentProgress.copy(alpha = 0.18f),
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    val queryText = if (bookSearchActive) controller?.query?.trim().orEmpty() else ""
-                                    // Cold-start category-bleed guard: hold the measured skeleton
-                                    // (books == null feeds LibraryContent's loading branch) until the
-                                    // remembered collection's membership has resolved, instead of
-                                    // flashing the unfiltered library and then snapping to the shelf.
-                                    // Selection mode and an active Titles search carry their own list
-                                    // semantics and are exempt; a retained view model keeps shelfReady
-                                    // already true on warm re-entry, so this only bites the cold read.
-                                    val gatedBooks = if (shelfReady || isSelectionMode || queryText.isNotEmpty()) books else null
-                                    val displayed = if (queryText.isNotEmpty()) {
-                                        gatedBooks?.filter {
-                                            it.title.contains(queryText, ignoreCase = true) ||
-                                                it.displayAuthor.contains(queryText, ignoreCase = true)
-                                        }
-                                    } else {
-                                        gatedBooks
-                                    }
-                                    if (displayed != null && displayed.isEmpty() && queryText.isNotEmpty()) {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            com.folio.reader.ui.components.EmptyState(
-                                                icon = Icons.Filled.Search,
-                                                headline = "No titles or authors for \"$queryText\"",
-                                                body = "This searches the current shelf with its active filters. Choose Passages to search text across all books.",
-                                            )
-                                        }
-                                    } else {
-                                        // #16/B3: on phones the search rail stacks into two rows, but this
-                                        // in-place filtered grid top inset is frozen to the shorter filter rail
-                                        // (shelfInset), so the second rail row overlays the first grid row. While
-                                        // a Titles search is actively filtering (non-empty query), clear the taller rail with the same
-                                        // measured inset the other scopes apply above so the grid sits below both
-                                        // rows. Empty query or search closed -> inherit the normal shelfInset unchanged.
-                                        val titlesInset = if (bookSearchActive && queryText.isNotEmpty()) {
-                                            folioBarTopInset(
-                                                with(shelfDensity) {
-                                                    (if (searchRailPx > 0) searchRailPx
-                                                    else railPxByMode[LibraryMode.BOOKS] ?: 0).toDp()
-                                                }
-                                            )
-                                        } else {
-                                            LocalFolioTopInset.current
-                                        }
-                                        CompositionLocalProvider(LocalFolioTopInset provides titlesInset) {
-                                            LibraryContent(
-                                                books = displayed,
-                                                libraryEmpty = allBooks.isEmpty(),
-                                                viewMode = booksViewMode,
-                                                coverSize = coverSize,
-                                                selectedBooks = selectedBooks,
-                                                isSelectionMode = isSelectionMode,
-                                                preserveFeaturedDuringSelection = preserveFeaturedBookDuringSelection,
-                                                finishEstimates = finishEstimates,
-                                                onBookClick = {
-                                                    if (isSelectionMode) viewModel.toggleSelection(it.id)
-                                                    else onBookDetailClick(it)
-                                                },
-                                                onBookLongClick = { viewModel.toggleSelection(it.id) },
-                                                onDeleteBook = { bookDeletionRequest = setOf(it.id) to it.title },
-                                                onImportClick = onImportClick
-                                            )
-                                        }
+                                         }
+                                     }
+                                 } else {
+                                     val queryText = if (bookSearchVisible) controller?.query?.trim().orEmpty() else ""
+                                     val searchingAllTitles = queryText.isNotEmpty() && searchTitlesAcrossLibrary
+                                     // Don't present a stale shelf's titles while its membership is resolving.
+                                     val shelf = books.takeIf { shelfReady || isSelectionMode }
+                                     val displayed = remember(shelf, allBooks, queryText, searchingAllTitles) {
+                                         libraryTitleMatches(shelf, allBooks, queryText, searchingAllTitles)
+                                     }
+                                     if (displayed != null && displayed.isEmpty() && queryText.isNotEmpty()) {
+                                         Box(Modifier.fillMaxSize().padding(top = LocalFolioTopInset.current,
+                                             bottom = LocalFolioBarInset.current), contentAlignment = Alignment.Center) {
+                                             com.folio.reader.ui.components.EmptyState(
+                                                 icon = Icons.Filled.Search,
+                                                 headline = "No titles or authors for \"$queryText\"",
+                                                 body = if (searchingAllTitles) "No match across all books. Try another title or author."
+                                                     else "No match on this shelf with its current filters.",
+                                                 action = if (searchingAllTitles) null else ({
+                                                     Button(onClick = {
+                                                         searchTitlesAcrossLibrary = true
+                                                         controller?.runSearch(queryText, SearchScope.TITLES, allBooks, railScope)
+                                                     }) { Text("Search all books") }
+                                                 }),
+                                             )
+                                         }
+                                     } else {
+                                         LibraryContent(
+                                             books = displayed,
+                                             libraryEmpty = allBooks.isEmpty(),
+                                             viewMode = booksViewMode,
+                                              coverSize = coverSize,
+                                              bookGridScroll = bookGridScroll,
+                                             selectedBooks = selectedBooks,
+                                             isSelectionMode = isSelectionMode,
+                                             preserveFeaturedDuringSelection = preserveFeaturedBookDuringSelection,
+                                             finishEstimates = finishEstimates,
+                                             onBookClick = {
+                                                 if (isSelectionMode) viewModel.toggleSelection(it.id)
+                                                 else onBookDetailClick(it)
+                                             },
+                                             onBookLongClick = { viewModel.toggleSelection(it.id) },
+                                             onDeleteBook = { bookDeletionRequest = setOf(it.id) to it.title },
+                                             onImportClick = onImportClick,
+                                             onClearFilters = if (filter.hasFilters()) ({ filter = LibraryViewModel.FilterState() }) else null,
+                                         )
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+        CompositionLocalProvider(LocalFolioScrollVelocity provides if (androidShelf) null else headerState.velocity) {
+            Box(
+                Modifier.fillMaxSize()
+                    .then(if (androidShelf) Modifier else Modifier.nestedScroll(headerState.nestedScrollConnection))
+                    .folioBackdropSource().folioPageWash(),
+            ) {
+                if (androidShelf) {
+                    val toolsAvailable = !searchPinned && !selectionActive
+                    val categoriesAvailable = toolsAvailable && when (libraryMode) {
+                        LibraryMode.BOOKS -> true
+                        LibraryMode.MANGA -> mangaLibraryViewModel != null
+                        LibraryMode.DOCUMENTS -> documentLibraryViewModel != null
+                    }
+                    val categoriesVisible = categoriesAvailable && categoriesExpanded
+                    Column(Modifier.fillMaxSize().padding(top = mastheadInset)) {
+                        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ShelfCategoryToggle(activeCategory, categoriesVisible, categoriesAvailable) {
+                                categoriesExpanded = !categoriesExpanded
+                            }
+                            Box(Modifier.weight(1f)) {
+                                ShelfFormatTabs(libraryMode, enabled = !selectionActive, onSelect = onLibraryModeChange)
+                            }
+                            if (toolsAvailable) {
+                                val highlighted = syncNeedsAttention || when (libraryMode) {
+                                    LibraryMode.BOOKS -> filter.hasFilters()
+                                    LibraryMode.MANGA -> mangaActiveFilters.isNotEmpty()
+                                    LibraryMode.DOCUMENTS -> documentState.formatFilter != null
+                                }
+                                val elements = FolioTheme.elements
+                                IconButton(onClick = { shelfToolsOpen = true }, modifier = Modifier.size(ShelfControlTarget)) {
+                                    Icon(Icons.Filled.Tune, "Shelf tools", Modifier.size(19.dp),
+                                        tint = if (highlighted) elements.actionInk else elements.mutedInk)
+                                }
+                            } else Spacer(Modifier.width(ShelfControlTarget))
+                        }
+                        when {
+                            selectionActive -> Row(
+                                Modifier.fillMaxWidth().heightIn(min = ShelfControlTarget).padding(end = 10.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) { selectionActions() }
+                            searchPinned -> railContent?.invoke()
+                            mangaMode && mangaLibraryViewModel != null -> MangaLibraryUpdateNotice(mangaLibraryViewModel)
+                        }
+                        LibraryCategoryViewport(categoriesVisible, sidebarWidth,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            categories = {
+                                if (categoriesAvailable) shelfStateHolder.SaveableStateProvider("categories-${libraryMode.name}") {
+                                    railContent?.invoke()
+                                }
+                            }, content = shelfContent)
+                    }
+                } else {
+                    shelfContent(Modifier)
                 }
             }
         }
@@ -1738,19 +1665,22 @@ internal fun DocumentCategoryPickerDialog(
 @Composable
 internal fun BookCollectionPickerDialog(
     collections: List<FolioCollection>,
-    initialSelected: Set<String>,
+    bookCount: Int,
     onCreate: suspend (String) -> String?,
     onApply: suspend (Set<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
     LibraryAssignmentDialog(
-        title = "Collections",
+        title = "Add to collections",
         choices = collections.map { it.id to it.name },
-        initialSelected = initialSelected,
+        initialSelected = emptySet(),
         kind = "collection",
         onCreate = onCreate,
         onConfirm = onApply,
         onDismiss = onDismiss,
+        description = if (bookCount == 1) "Add this book to the selected collections. It stays on its current shelves."
+            else "Add $bookCount books to the selected collections. They stay on their current shelves.",
+        addOnly = true,
     )
 }
 
@@ -1844,6 +1774,7 @@ private fun LibraryContent(
     libraryEmpty: Boolean,
     viewMode: LibraryViewModel.ViewMode,
     coverSize: Float,
+    bookGridScroll: LazyGridState,
     selectedBooks: Set<String>,
     isSelectionMode: Boolean,
     preserveFeaturedDuringSelection: Boolean,
@@ -1851,13 +1782,11 @@ private fun LibraryContent(
     onBookClick: (Book) -> Unit,
     onBookLongClick: (Book) -> Unit,
     onDeleteBook: (Book) -> Unit,
-    onImportClick: () -> Unit
+    onImportClick: () -> Unit,
+    onClearFilters: (() -> Unit)?,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         com.folio.reader.tumble.SableArrivalNotice()
-        // The filter chips ride the masthead's rail (LibraryScreen's `railContent`)
-        // where they fold away with it as the shelf scrolls, so the shelf itself
-        // starts straight at the content.
         // Skeleton→content is a motion-gated Crossfade keyed on the load state
         // (books == null) alone, so the aligned skeleton dissolves into the shelf
         // once the read lands — and only then, since keying on the list itself
@@ -1872,29 +1801,32 @@ private fun LibraryContent(
                 // The shelf is measured, not spun for. See LibrarySkeleton: a lone
                 // spinner on an empty page is what the tab cross-fade carries in, and
                 // the page then appears all at once when the read lands.
-                LibrarySkeleton(modifier = Modifier.fillMaxSize())
+                LibrarySkeleton(modifier = Modifier.fillMaxSize(), coverSize = coverSize)
             } else if (books == null || books.isEmpty()) {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(top = LocalFolioTopInset.current,
+                        bottom = LocalFolioBarInset.current),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     if(libraryEmpty) com.folio.reader.tumble.SableBookPresence("", "",Modifier.widthIn(max=480.dp).padding(horizontal=24.dp))
                     com.folio.reader.ui.components.EmptyState(
                         icon = Icons.AutoMirrored.Outlined.MenuBook,
-                        headline = if (libraryEmpty) "No books in library" else "No books in this collection",
-                        body = if (libraryEmpty) {
-                            "Import your first EPUB to get started"
-                        } else {
-                            "Move books here or choose another collection"
+                        headline = when {
+                            libraryEmpty -> "No books in library"
+                            onClearFilters != null -> "No books match these filters"
+                            else -> "No books in this collection"
                         },
-                        action = if (libraryEmpty) {
-                            {
-                                Button(onClick = onImportClick) {
-                                    Text("Import EPUB")
-                                }
-                            }
-                        } else null
+                        body = when {
+                            libraryEmpty -> "Import your first EPUB to get started"
+                            onClearFilters != null -> "Clear the filters or choose another collection."
+                            else -> "Add books here or choose another collection"
+                        },
+                        action = when {
+                            libraryEmpty -> ({ Button(onClick = onImportClick) { Text("Import EPUB") } })
+                            onClearFilters != null -> ({ Button(onClick = onClearFilters) { Text("Clear filters") } })
+                            else -> null
+                        },
                     )
                 }
             } else {
@@ -1934,6 +1866,7 @@ private fun LibraryContent(
                                 finishEstimates = finishEstimates,
                                 preserveFeaturedDuringSelection = preserveFeaturedDuringSelection,
                                 coverSize = coverSize,
+                                gridScroll = bookGridScroll,
                             )
 
                             LibraryViewModel.ViewMode.LIST -> BookList(
@@ -1963,30 +1896,42 @@ private fun LibraryContent(
     }
 }
 
-/**
- * The Books/Manga switch.
- *
- * Public because the manga shelf carries it on *its* rail: in manga mode the shelf
- * already needs a row for categories, downloads and the collection editor, so the
- * switch joins that row instead of adding a second one above it.
- *
- * A segmented track rather than two chips: the choice is exclusive, and one track
- * costs a third of the width two chips did — which is what let the rail hold the
- * switch and the filters at once.
- */
+/** Format tabs stay separate from whichever shelf controls are currently visible. */
 @Composable
 fun LibraryModeSwitch(
     mode: LibraryMode,
     onModeChange: (LibraryMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    com.folio.reader.ui.components.FolioSegmented(
-        options = listOf("Books", "Manga", "Documents"),
-        selectedIndex = libraryModeDisplayIndex(mode),
-        onSelect = { index -> onModeChange(libraryModeAtDisplayIndex(index)) },
-        modifier = modifier,
-    )
+    val elements = FolioTheme.elements
+    val shape = FolioShapes.pill
+    Row(modifier.widthIn(max = 520.dp).fillMaxWidth().selectableGroup()
+        .background(elements.inset, shape).padding(horizontal = 3.dp)) {
+        libraryModeDisplayOrder.forEach { option ->
+            val selected = mode == option
+            Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(shape)
+                .background(if (selected) elements.selection else Color.Transparent)
+                .selectable(selected = selected, role = Role.Tab, onClick = { if (!selected) onModeChange(option) })
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center) {
+                Text(
+                    option.formatLabel,
+                    textAlign = TextAlign.Center,
+                    style = FolioTheme.typography.labelLarge,
+                    color = if (selected) elements.onSelection else FolioTheme.colors.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
+
+internal val LibraryMode.formatLabel: String
+    get() = when (this) {
+        LibraryMode.BOOKS -> "Books"
+        LibraryMode.MANGA -> "Comics"
+        LibraryMode.DOCUMENTS -> "Documents"
+    }
 
 /**
  * View mode as one row of three marks at the head of the Display menu, instead of

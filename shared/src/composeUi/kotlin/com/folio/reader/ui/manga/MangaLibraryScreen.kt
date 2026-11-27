@@ -57,6 +57,9 @@ import com.folio.reader.ui.components.rememberCoverAccent
 import com.folio.reader.ui.components.rememberCoverLight
 import com.folio.reader.ui.components.rememberSwapInFlight
 import com.folio.reader.ui.components.folioPageWash
+import com.folio.reader.ui.library.LocalLibraryCategoryReveal
+import com.folio.reader.ui.library.libraryBodyStartGutter
+import com.folio.reader.ui.library.rememberCategoryReflow
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.LocalFolioBarInset
@@ -182,6 +185,10 @@ fun MangaLibraryScreen(
     // once for all three shelves and published down to this one. That is what lets a
     // mode switch dissolve instead of re-laying the page out under a stale inset.
     val topInset = LocalFolioTopInset.current
+    val startGutter = libraryBodyStartGutter(FolioTokens.gutter)
+    val shelfModifier = Modifier.fillMaxSize().then(
+        if (LocalLibraryCategoryReveal.current == null) Modifier.folioBackdropSource().folioPageWash() else Modifier,
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         val browseVm = browseViewModel
@@ -243,9 +250,9 @@ fun MangaLibraryScreen(
                     com.folio.reader.ui.components.EmptyState(
                         icon = Icons.AutoMirrored.Filled.MenuBook,
                         headline = when {
-                            filtered -> "No manga match your filters"
-                            libraryEmpty -> "Your manga library is empty"
-                            else -> "No manga in this category"
+                            filtered -> "No comics match your filters"
+                            libraryEmpty -> "Your Comics shelf is empty"
+                            else -> "No comics in this category"
                         },
                         body = when {
                             filtered -> activeFilters
@@ -253,7 +260,7 @@ fun MangaLibraryScreen(
                                 .joinToString(", ") { it.label }
                                 .let { "Active: $it" }
                             libraryEmpty -> "Browse sources or import CBZ files to get started."
-                            else -> "Move manga here or choose another category."
+                            else -> "Move comics here or choose another category."
                         },
                         action = when {
                             filtered -> ({
@@ -292,8 +299,7 @@ fun MangaLibraryScreen(
                     if (mode == MangaViewMode.LIST || mode == MangaViewMode.COMPACT) {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize()
-                                .folioBackdropSource().folioPageWash(),
+                            modifier = shelfModifier,
                             contentPadding = PaddingValues(
                                 top = FolioTokens.space2 + topInset,
                                 bottom = FolioTokens.spaceMovement + LocalFolioBarInset.current,
@@ -355,14 +361,13 @@ fun MangaLibraryScreen(
                         FolioCoverLightSource(
                             featuredCover?.let { rememberCoverLight(it) },
                         )
+                        val placement = rememberCategoryReflow()
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Adaptive(minSize = 116.dp),
-                            // §16: the shelf is the backdrop the capsule and masthead
-                            // blur, exactly as LibraryScreen registers its own.
-                            modifier = Modifier.fillMaxSize().folioBackdropSource().folioPageWash(),
+                            modifier = shelfModifier,
                             contentPadding = PaddingValues(
-                                start = FolioTokens.gutter,
+                                start = startGutter,
                                 end = FolioTokens.gutter,
                                 top = FolioTokens.space3 + topInset,
                                 bottom = FolioTokens.spaceMovement + LocalFolioBarInset.current,
@@ -416,6 +421,7 @@ fun MangaLibraryScreen(
                                     downloadedCount = downloaded[manga.id] ?: 0,
                                     selected = manga.id in selectedIds,
                                     inSelectionMode = isSelectionMode,
+                                    modifier = if (placement == null) Modifier else Modifier.animateItem(null, placement, null),
                                     onClick = {
                                         if (isSelectionMode) viewModel.toggleSelection(manga.id) else onOpenManga(manga.id)
                                     },

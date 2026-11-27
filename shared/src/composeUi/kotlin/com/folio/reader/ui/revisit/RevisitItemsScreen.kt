@@ -35,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,9 +68,6 @@ import com.folio.reader.ui.components.rememberLegibleAccent
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.folioBarTopInset
-import com.folio.reader.ui.theme.LocalMotion
-import com.folio.reader.ui.theme.MotionKey
-import com.folio.reader.ui.theme.rememberMotionAnimation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,6 +93,8 @@ data class RevisitDisplayItem(
     val note: String?,
     val readerTarget: com.folio.reader.model.ReaderPassageTarget? = null,
     val locationLabel: String? = chapter?.title,
+    val mangaChapterId: String? = null,
+    val mangaPageIndex: Int? = null,
 ) {
     val openLabel: String get() = when {
         manga != null -> "Open series details"
@@ -140,6 +140,8 @@ class RevisitItemsViewModel(
                     val mangaChapters = if (manga != null) getMangaChapters?.invoke(item.bookId).orEmpty() else emptyList()
                     var location = chapter?.title
                     var target = book?.let { com.folio.reader.model.ReaderPassageTarget(it.id, chapter?.spineIndex) }
+                    var mangaChapterId: String? = null
+                    var mangaPageIndex: Int? = null
                     val result = when (item.type) {
                         RevisitType.HIGHLIGHT -> {
                             val hl = getHighlight(item.sourceId)
@@ -154,6 +156,7 @@ class RevisitItemsViewModel(
                                 Pair(bm?.label ?: chapter?.title ?: "Bookmark", item.note)
                             } else {
                                 val mc = mangaChapters.find { it.id == item.sourceId }
+                                mangaChapterId = mc?.id
                                 location = mc?.name
                                 Pair(mc?.name ?: "Bookmark", item.note)
                             }
@@ -165,24 +168,30 @@ class RevisitItemsViewModel(
                                 Pair(n?.content.orEmpty(), item.note)
                             } else {
                                 val mangaNote = getMangaNote?.invoke(item.sourceId)
+                                val mc = mangaChapters.find { it.id == mangaNote?.chapterId }
+                                mangaChapterId = mc?.id
+                                mangaPageIndex = mangaNote?.pageIndex?.takeIf { it >= 0 }
                                 location = listOfNotNull(
-                                    mangaChapters.find { it.id == mangaNote?.chapterId }?.name,
-                                    mangaNote?.let { "Page ${it.pageIndex + 1}" },
-                                ).joinToString(" · ")
+                                    mc?.name,
+                                    mangaPageIndex?.let { "Page ${it + 1}" },
+                                ).joinToString(" \u00B7 ")
                                 Pair(mangaNote?.content.orEmpty(), item.note)
                             }
                         }
                         RevisitType.CHAPTER -> {
-                            val title = chapter?.title ?: mangaChapters.find {
+                            val mc = mangaChapters.find {
                                 it.id == item.sourceId || it.id == item.chapterId
-                            }?.name
+                            }
+                            mangaChapterId = mc?.id
+                            val title = chapter?.title ?: mc?.name
                             location = title
                             Pair(title ?: "Chapter", item.note)
                         }
                     }
                     val snippet = result.first
                     val note = result.second
-                    RevisitDisplayItem(item, book, manga, chapter, snippet, note, target, location)
+                    RevisitDisplayItem(item, book, manga, chapter, snippet, note, target, location,
+                        mangaChapterId, mangaPageIndex)
                 }
             }
             .flowOn(Dispatchers.IO)
@@ -253,7 +262,8 @@ private fun RevisitType.toBadge(): TypeBadge {
 fun RevisitItemsScreen(
     onBack: () -> Unit,
     onItemClick: (RevisitDisplayItem) -> Unit,
-    viewModel: RevisitItemsViewModel
+    viewModel: RevisitItemsViewModel,
+    onOpenMangaChapter: ((RevisitDisplayItem) -> Unit)? = null,
 ) {
     val environment = com.folio.reader.experience.LocalReadingEnvironment.current
     val scheduled = environment?.repository?.state?.collectAsState()?.value?.reviews.orEmpty()
@@ -273,7 +283,8 @@ fun RevisitItemsScreen(
             if (source.isPersonalNote) RevisitType.NOTE else RevisitType.HIGHLIGHT, source.id, deviceId = ""), book, chapter = chapter,
             sourceSnippet = source.text, note = source.note, readerTarget = com.folio.reader.model.ReaderPassageTarget(source.bookId, source.spineIndex, source.locator)))
     } }
-    var filterType by remember { mutableStateOf<RevisitType?>(null) }
+    val (due, upcoming) = remember(scheduled, now) { scheduled.sortedBy { it.dueAt }.partition { it.dueAt <= now } }
+    var filterType by rememberSaveable { mutableStateOf<RevisitType?>(null) }
     // Build the flow once per filter, not per recomposition: collectAsState keys on the flow
     // instance, so an unremembered new instance would tear down and re-run the full per-item
     // resolution (getBook/getChapters/getHighlight/getBookmark/getNote…) on every recomposition.
@@ -282,20 +293,8 @@ fun RevisitItemsScreen(
     // "nothing to revisit". Distinguishing them is what stops the false "All caught up!".
     val items by itemsFlow.collectAsState(initial = null)
 
-    // Overlay the masthead rather than stacking it above the list.
-    //
-    // This screen is opened straight from the Settings hub, and it used to lay the bar
-    // out *beside* its content in a `Scaffold(topBar = …)`. A bar arranged that way has
-    // nothing behind it but the page's own flat field, and a veil over an unchanging
-    // background is indistinguishable from that background — so the masthead read as
-    // absent here while looking correct on every screen that overlays it. See
-    // LocalFolioTopInset. It also never built a FolioHeaderState, so `collapse` was
-    // pinned at 0 and the bar could never earn its scrolled glass either.
     val headerState = rememberFolioHeaderState()
     val topInset = folioBarTopInset()
-    val rowFade = rememberMotionAnimation<Float>(MotionKey.ReaderChromeToggle)
-    val rowPlacement = rememberMotionAnimation<androidx.compose.ui.unit.IntOffset>(MotionKey.ReaderChromeToggle)
-    val reduced = LocalMotion.current.reduced
 
     Box(Modifier.fillMaxSize()) {
         val list = items
@@ -312,30 +311,34 @@ fun RevisitItemsScreen(
         ) {
             item(key = "scheduled-heading") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FolioSectionHead(title = "Scheduled reviews", eyebrow = "Book passages & notes")
-                    val due = scheduled.count { it.dueAt <= now }
-                    Text(if (scheduled.isEmpty()) "Use Review later on a saved passage to build a review queue."
-                        else "$due due · ${scheduled.size - due} upcoming. Each review sets the next date.",
+                    FolioSectionHead(title = "Reviews you scheduled")
+                    Text("Choose Review later on a saved book passage or note to set its first review.",
                         style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
                 }
             }
-            items(scheduled.sortedBy { it.dueAt }, key = { "review:${it.source.id}" }) { review ->
-                ScheduledReviewRow(review, now, onOpen = { openScheduled(review.source) },
-                    onReview = { action -> environment?.perform {
-                        repository.review(review.source.id, action, System.currentTimeMillis())
-                    } },
-                    modifier = Modifier.animateItem(fadeInSpec = rowFade,
-                        placementSpec = if (reduced) null else rowPlacement, fadeOutSpec = rowFade),
-                )
+            listOf("Due now" to due, "Coming up" to upcoming).forEach { (label, group) ->
+                item(key = "review-heading:$label") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(label, style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
+                        if (group.isEmpty()) Text(if (label == "Due now") "Nothing due right now." else "No upcoming reviews.",
+                            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+                    }
+                }
+                items(group, key = { "review:${it.source.id}" }) { review ->
+                    ScheduledReviewRow(review, isDue = review.dueAt <= now, onOpen = { openScheduled(review.source) },
+                        onReview = { action -> environment?.perform {
+                            repository.review(review.source.id, action, System.currentTimeMillis())
+                        } })
+                }
             }
             item(key = "markers-heading") {
                 Column(Modifier.padding(top = FolioTokens.space3), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FolioRule()
                     Spacer(Modifier.height(FolioTokens.space3))
-                    FolioSectionHead(title = "Unresolved markers", eyebrow = "Books & manga")
-                    Text("Places you marked to return to, without a schedule. Filters below apply only to these markers.",
+                    FolioSectionHead(title = "Kept markers", eyebrow = "Added automatically")
+                    Text("Folio adds these markers as you highlight, bookmark or write notes. They are not part of your scheduled reviews.",
                         style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
-                    Text("Completed markers stay in place for this visit. Your saved passages are kept.",
+                    Text("Marking one done leaves the original highlight, bookmark or note in place.",
                         style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant)
                 }
             }
@@ -354,16 +357,17 @@ fun RevisitItemsScreen(
             when {
                 list == null -> item(key = "markers-loading") { LoadingPlaceholder() }
                 list.isEmpty() -> item(key = "markers-empty") {
-                    Text(if (filterType == null) "No unresolved markers. Mark a passage, note or chapter in the reader to return to it."
-                        else "No unresolved ${filterType!!.toBadge().label.lowercase()} markers. Scheduled reviews are shown above.",
+                    Text(if (filterType == null) "No kept markers to go through."
+                        else "No ${filterType!!.toBadge().label.lowercase()} markers in this view.",
                         style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 16.dp))
                 }
                 else -> items(list, key = { "marker:${it.revisitItem.id}" }) { item ->
+                    val openManga = onOpenMangaChapter?.takeIf { item.mangaChapterId != null && item.manga != null }
                     RevisitCard(item = item, resolution = resolutions[item.revisitItem.id],
-                        onItemClick = { onItemClick(item) }, onResolve = { viewModel.resolveItem(item) },
-                        modifier = Modifier.animateItem(fadeInSpec = rowFade,
-                            placementSpec = if (reduced) null else rowPlacement, fadeOutSpec = rowFade))
+                        openLabel = if (openManga != null) item.mangaPageIndex?.let { "Open page ${it + 1}" }
+                            ?: "Open chapter" else item.openLabel,
+                        onItemClick = { (openManga ?: onItemClick)(item) }, onResolve = { viewModel.resolveItem(item) })
                 }
             }
         }
@@ -386,38 +390,35 @@ fun RevisitItemsScreen(
 @Composable
 private fun ScheduledReviewRow(
     review: com.folio.reader.experience.ReviewSchedule,
-    now: Long,
+    isDue: Boolean,
     onOpen: () -> Unit,
     onReview: (String) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     var expanded by remember(review.source.id) { mutableStateOf(false) }
     val source = review.source
-    val due = if (review.dueAt <= now) "Due now" else "Next review: " +
-        java.text.DateFormat.getDateInstance().format(java.util.Date(review.dueAt))
-    FolioPaperSheet(modifier = modifier) {
-        Text(due, style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
-        if (source.isPersonalNote) Text("Personal note", style = FolioTheme.typography.labelSmall,
-            color = FolioTheme.colors.onSurfaceVariant)
+    FolioPaperSheet {
         Text(source.text, style = if (source.isPersonalNote) FolioTheme.typography.bodyLarge else FolioTheme.typography.quote,
             color = FolioTheme.colors.onSurface, maxLines = if (expanded) Int.MAX_VALUE else 4,
             overflow = TextOverflow.Ellipsis)
         Text(listOf(source.title, source.chapter).filter { it.isNotBlank() }.joinToString(" · "),
-            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+        if (!isDue) {
+            val date = remember(review.dueAt) { java.text.DateFormat.getDateInstance().format(java.util.Date(review.dueAt)) }
+            Text("Next review: $date", style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = onOpen) { Text(when {
                 !source.locator.isNullOrBlank() -> "Open saved passage"
                 source.spineIndex != null -> "Open chapter"
                 else -> "Open reader"
             }) }
-            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Less" else "Review options") }
+            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Review options") }
         }
         if (expanded) {
-            Text("Remember extends the interval. Again restarts it; Tomorrow schedules the next day. Removing a review keeps the saved passage.",
+            Text("Remember extends the interval. Again restarts it; Tomorrow schedules the next day. Stopping a review keeps the saved passage.",
                 style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("remember" to "Remember", "again" to "Again", "snooze" to "Tomorrow", "remove" to "Remove review")
+                listOf("remember" to "Remember", "again" to "Again", "snooze" to "Tomorrow", "remove" to "Stop scheduling")
                     .forEach { (action, label) -> TextButton(onClick = { onReview(action) }) { Text(label) } }
             }
         }
@@ -429,17 +430,15 @@ private fun ScheduledReviewRow(
 private fun RevisitCard(
     item: RevisitDisplayItem,
     resolution: RevisitResolution?,
+    openLabel: String,
     onItemClick: () -> Unit,
     onResolve: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val badge = item.revisitItem.type.toBadge()
     val done = resolution?.status == RevisitResolutionStatus.Done
     val saving = resolution?.status == RevisitResolutionStatus.Saving
-    val reason = item.revisitItem.note?.takeIf { it.isNotBlank() }
-        ?: "Marked to return to this ${badge.label.lowercase()}."
-    Column(modifier.fillMaxWidth().semantics {
-        stateDescription = when { done -> "Completed this visit"; saving -> "Saving completion"; else -> "Unresolved marker" }
+    Column(Modifier.fillMaxWidth().semantics {
+        stateDescription = when { done -> "Completed this visit"; saving -> "Saving completion"; else -> "Kept marker" }
     }.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(if (done) Icons.Filled.Check else badge.icon, contentDescription = null,
@@ -451,23 +450,17 @@ private fun RevisitCard(
             style = FolioTheme.typography.bodyLarge,
             color = if (done) FolioTheme.colors.onSurfaceVariant else FolioTheme.colors.onSurface,
             maxLines = 4, overflow = TextOverflow.Ellipsis)
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("Why revisit", style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.onSurfaceVariant)
-            Text(reason, style = FolioTheme.typography.bodyMedium, color = FolioTheme.colors.onSurface,
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
-        }
-        item.note?.takeIf { it.isNotBlank() && it != reason && it != item.sourceSnippet }?.let {
+        item.note?.takeIf { it.isNotBlank() && it != item.sourceSnippet }?.let {
             Text("Your note: $it", style = FolioTheme.typography.bodySmall,
                 color = FolioTheme.colors.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         Text(listOfNotNull(item.book?.title ?: item.manga?.title, item.locationLabel)
             .filter { it.isNotBlank() }.joinToString(" · "),
-            style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+            style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
         resolution?.error?.let { Text(it, style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.error) }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onItemClick, modifier = Modifier.weight(1f)) { Text(item.openLabel) }
-            TextButton(onClick = onResolve, enabled = !done && !saving, modifier = Modifier.width(112.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = onItemClick) { Text(openLabel) }
+            TextButton(onClick = onResolve, enabled = !done && !saving) {
                 Text(when {
                     done -> "Done"
                     saving -> "Saving..."

@@ -1,11 +1,8 @@
 package com.folio.reader.ui.settings
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -47,10 +45,17 @@ import com.folio.reader.ui.components.folioPressable
 import com.folio.reader.ui.components.folioSettingsChoice
 import com.folio.reader.ui.components.rememberFolioInteraction
 import com.folio.reader.ui.theme.FolioShapes
+import com.folio.reader.ui.theme.FolioFieldChoice
+import com.folio.reader.ui.theme.FolioFieldKind
 import com.folio.reader.ui.theme.FolioTokens
+import com.folio.reader.ui.theme.FOLIO_FIELD_PLAIN
 import com.folio.reader.ui.theme.atmosphere
 import com.folio.reader.ui.theme.describe
 import com.folio.reader.ui.theme.displayName
+import com.folio.reader.ui.theme.FolioFieldLayer
+import com.folio.reader.ui.theme.folioFieldLayer
+import com.folio.reader.ui.theme.folioSilkBackground
+import com.folio.reader.ui.theme.folioThemeFieldSupported
 import com.folio.reader.ui.theme.paneFill
 
 /**
@@ -91,7 +96,8 @@ internal fun ThemePackCard(
     val page = com.folio.reader.settings.Theme.getPreset(pack.readerThemeId(dark))
     val shape = FolioShapes.inset
     val interaction = rememberFolioInteraction()
-    val fade = tween<androidx.compose.ui.graphics.Color>(FolioTokens.motionStandard.toInt())
+    val motion = com.folio.reader.ui.theme.rememberMotionEnabled() && !com.folio.reader.ui.theme.LocalMotion.current.reduced
+    val fade = if (motion) tween<Color>(FolioTokens.motionStandard.toInt()) else snap<Color>()
     val chromeBackground by animateColorAsState(spec.background, fade, label = "chromeBg")
     val chromeInk by animateColorAsState(spec.onBackground, fade, label = "chromeInk")
     val pageBackground by animateColorAsState(Color(page.background), fade, label = "pageBg")
@@ -104,7 +110,8 @@ internal fun ThemePackCard(
             .width(148.dp)
             .folioPressable(interaction, scaleTo = 0.96f)
             .folioSettingsChoice(selected, shape)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+            .selectable(selected = selected, role = Role.RadioButton, interactionSource = interaction,
+                indication = null, onClick = onClick),
     ) {
         // The accent band: a gradient of the theme's own accents. The animation
         // frame used to sit here, but the background animation is its own setting
@@ -173,25 +180,9 @@ internal fun ThemePackCard(
                     .background(pageInk.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
             )
         }
-        // The pair's name for this face, dissolving into its other face as the
-        // mode flips — "Honey" fading into "Ember" is the whole point of pairs.
-        androidx.compose.animation.AnimatedContent(
-            targetState = pack.name(dark),
-            transitionSpec = {
-                fadeIn(tween(FolioTokens.motionStandard.toInt())) togetherWith
-                    fadeOut(tween(FolioTokens.motionStandard.toInt()))
-            },
-            label = "packName",
-        ) { name ->
-            Text(
-                name,
-                style = com.folio.reader.ui.theme.FolioTheme.typography.titleSmall,
-                color = if (selected) colors.primary else colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-            )
-        }
+        Text(pack.name(dark), style = com.folio.reader.ui.theme.FolioTheme.typography.titleSmall,
+            color = if (selected) colors.primary else colors.onSurface, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
         Text(pack.material, style = com.folio.reader.ui.theme.FolioTheme.typography.labelSmall,
             color = colors.onSurfaceVariant, minLines = 2, maxLines = 2,
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp))
@@ -213,12 +204,14 @@ internal fun ThemePackCard(
  */
 @Composable
 internal fun ThemeFieldOverridePicker(
-    packId: String,
+    scopeKey: String,
     current: String?,
+    fallback: FolioFieldChoice,
+    defaultTitle: String,
     onChoose: (String?) -> Unit,
 ) {
     val colors = com.folio.reader.ui.theme.FolioTheme.colors
-    val defaultKind = com.folio.reader.ui.theme.folioFieldKindFor(packId)
+    val fieldSupported = folioThemeFieldSupported()
     // Options in a deliberate order: Default and Plain first, then the ten designed-default
     // families, then every other Mirage family the app can render.
     data class FieldOption(val token: String?, val title: String, val subtitle: String)
@@ -235,8 +228,9 @@ internal fun ThemeFieldOverridePicker(
             it in com.folio.reader.ui.theme.FOLIO_DEFAULT_FIELD_KINDS || it in optical || it in studies
         }
     val options: List<FieldOption> = buildList {
-        add(FieldOption(null, "Default", defaultKind.displayName() + " · the app default"))
-        add(FieldOption(com.folio.reader.ui.theme.FOLIO_FIELD_PLAIN, "Plain", "No animation — static ground"))
+        val fallbackLabel = (fallback as? FolioFieldChoice.Animated)?.kind?.displayName() ?: "Plain"
+        add(FieldOption(null, defaultTitle, fallbackLabel))
+        add(FieldOption(FOLIO_FIELD_PLAIN, "Plain", "Static ground, no animation"))
         ordered.forEach { add(FieldOption(it.name, it.displayName(), it.describe())) }
     }
     val accents = listOf(colors.primary, colors.secondary, colors.tertiary)
@@ -248,37 +242,41 @@ internal fun ThemeFieldOverridePicker(
     // there is nothing saved, so fall back to scrolling the persisted selection into view
     // (the old behaviour) rather than the leftmost tile.
     val selectedIndex = options.indexOfFirst { it.token == current }.coerceAtLeast(0)
-    val saved = FieldPickerScrollMemory.get(packId)?.takeIf { it.token == current }
+    val saved = FieldPickerScrollMemory.get(scopeKey)?.takeIf { it.token == current }
     val latestChoice = rememberUpdatedState(current)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = saved?.index ?: selectedIndex,
         initialFirstVisibleItemScrollOffset = saved?.offset ?: 0,
     )
-    DisposableEffect(packId) {
+    DisposableEffect(scopeKey, listState) {
         onDispose {
             FieldPickerScrollMemory.put(
-                packId,
+                scopeKey,
                 listState.firstVisibleItemIndex,
                 listState.firstVisibleItemScrollOffset,
                 latestChoice.value,
             )
         }
     }
-    val previousChoice = remember(packId) { mutableStateOf(current) }
-    LaunchedEffect(packId, current) {
+    val previousChoice = remember(scopeKey) { mutableStateOf(current) }
+    LaunchedEffect(scopeKey, current) {
         if (previousChoice.value != current) {
             previousChoice.value = current
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == selectedIndex }) listState.scrollToItem(selectedIndex)
         }
     }
     LazyRow(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
         state = listState,
         contentPadding = PaddingValues(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(options) { opt ->
             val selected = opt.token == current
+            val kind = if (opt.token == null) (fallback as? FolioFieldChoice.Animated)?.kind
+                else FolioFieldKind.entries.firstOrNull { it.name == opt.token }
+            val softFallback = kind != null && folioFieldLayer(FolioFieldChoice.Animated(kind), fieldSupported,
+                visible = true, intensity = 1f) == FolioFieldLayer.Fallback
             val interaction = rememberFolioInteraction()
             val shape = FolioShapes.inset
             androidx.compose.foundation.layout.Column(
@@ -290,39 +288,23 @@ internal fun ThemeFieldOverridePicker(
                         onChoose(opt.token)
                     },
             ) {
-                // Swatch band: Plain shows the flat ground; everything else a sweep of the
-                // theme's accents, so the tile reads as part of this palette.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .background(
-                            if (opt.token == com.folio.reader.ui.theme.FOLIO_FIELD_PLAIN) {
-                                androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                    listOf(colors.background, colors.background)
-                                )
-                            } else {
-                                androidx.compose.ui.graphics.Brush.horizontalGradient(accents)
+                Box(Modifier.fillMaxWidth().height(56.dp).folioSilkBackground(forceStatic = true, blooms = softFallback)) {
+                    if (kind != null && !softFallback) androidx.compose.runtime.CompositionLocalProvider(
+                        com.folio.reader.ui.theme.LocalMotion provides com.folio.reader.ui.theme.ResolvedMotion.Preview,
+                    ) {
+                        val atmosphere = com.folio.reader.ui.theme.FolioTheme.atmosphere
+                        when (kind) {
+                            in studies -> {
+                                val background = com.folio.reader.settings.MaterialBackground.entries.first { it.fieldToken == kind.name }
+                                com.folio.reader.ui.theme.FolioStudioField(background, Modifier.fillMaxSize(), preview = true, animate = false)
                             }
-                        )
-                ) {
-                    val kind = if (opt.token == null) defaultKind else
-                        com.folio.reader.ui.theme.FolioFieldKind.entries.firstOrNull { it.name == opt.token }
-                    if (kind != null && kind in studies) {
-                        val background = com.folio.reader.settings.MaterialBackground.entries.first { it.fieldToken == kind.name }
-                        com.folio.reader.ui.theme.FolioStudioField(background, Modifier.fillMaxSize(), preview = true)
-                    } else if (kind != null && kind in optical) {
-                        val atmosphere = com.folio.reader.ui.theme.FolioTheme.atmosphere
-                        com.folio.reader.ui.theme.FolioOpticalField(kind,
-                            atmosphere.fieldTop, atmosphere.fieldBottom, atmosphere.pools,
-                            animate = true, emphasis = 1f, modifier = Modifier.fillMaxSize(), preview = true)
-                    } else if (kind != null) {
-                        val atmosphere = com.folio.reader.ui.theme.FolioTheme.atmosphere
-                        com.folio.reader.ui.theme.FolioThemeField(kind,
-                            top = atmosphere.fieldTop, bottom = atmosphere.fieldBottom, pools = atmosphere.pools,
-                            accents = accents, isDark = atmosphere.isDark,
-                            animate = com.folio.reader.ui.theme.rememberMotionEnabled(),
-                            modifier = Modifier.fillMaxSize())
+                            in optical -> com.folio.reader.ui.theme.FolioOpticalField(kind,
+                                atmosphere.fieldTop, atmosphere.fieldBottom, atmosphere.pools,
+                                animate = false, emphasis = 1f, modifier = Modifier.fillMaxSize(), preview = true)
+                            else -> com.folio.reader.ui.theme.FolioThemeField(kind,
+                                top = atmosphere.fieldTop, bottom = atmosphere.fieldBottom, pools = atmosphere.pools,
+                                accents = accents, isDark = atmosphere.isDark, animate = false, modifier = Modifier.fillMaxSize())
+                        }
                     }
                 }
                 androidx.compose.foundation.layout.Column(
@@ -337,7 +319,7 @@ internal fun ThemeFieldOverridePicker(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = opt.subtitle,
+                        text = if (softFallback) "Soft fallback on this device" else opt.subtitle,
                         style = com.folio.reader.ui.theme.FolioTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                         maxLines = 2,

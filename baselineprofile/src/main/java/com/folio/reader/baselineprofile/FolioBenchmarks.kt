@@ -21,4 +21,11 @@ class FolioBenchmarks {
             compilationMode = CompilationMode.Partial(),iterations = 5,
             setupBlock = { startActivityAndWait() },measureBlock = { FolioJourneys.navigationAndReader() })
     }
+    @Test fun deskAndReaderControlsFrames() {
+        FolioJourneys.importFixture()
+        rule.measureRepeated(packageName = FolioJourneys.PACKAGE, metrics = listOf(FrameTimingMetric()),
+            compilationMode = CompilationMode.Partial(), iterations = 5,
+            setupBlock = { startActivityAndWait(); FolioJourneys.prepareDesk() },
+            measureBlock = { FolioJourneys.deskAndReaderControls() })
+    }
 }

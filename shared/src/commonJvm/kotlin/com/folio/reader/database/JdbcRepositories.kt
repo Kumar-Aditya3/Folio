@@ -1105,6 +1105,52 @@ class JdbcCollectionRepository(private val db: Database) : CollectionRepository 
         db.bumpBookData()
     }
 
+    override suspend fun addBooksToCollections(bookIds: Set<String>, collectionIds: Set<String>) {
+        if (bookIds.isEmpty() || collectionIds.isEmpty()) return
+        val changed = db.withTransaction { conn ->
+            // These legacy membership rows have no foreign-key constraints.
+            conn.prepareStatement("SELECT 1 FROM collections WHERE id = ?").use { stmt ->
+                collectionIds.forEach { id ->
+                    stmt.setString(1, id)
+                    require(stmt.executeQuery().use { it.next() }) { "A selected collection no longer exists." }
+                }
+            }
+            val now = Clock.System.now().toEpochMilliseconds()
+            val changedIds = mutableSetOf<String>()
+            conn.prepareStatement("SELECT 1 FROM books WHERE id = ?").use { bookExists ->
+                conn.prepareStatement(
+                    "INSERT OR IGNORE INTO book_collections (book_id, collection_id, added_at) VALUES (?, ?, ?)"
+                ).use { insert ->
+                    bookIds.forEach { bookId ->
+                        bookExists.setString(1, bookId)
+                        require(bookExists.executeQuery().use { it.next() }) { "A selected book no longer exists." }
+                        collectionIds.forEach { collectionId ->
+                            insert.setString(1, bookId)
+                            insert.setString(2, collectionId)
+                            insert.setLong(3, now)
+                            if (insert.executeUpdate() > 0) changedIds += collectionId
+                        }
+                    }
+                }
+            }
+            conn.prepareStatement("UPDATE collections SET updated_at = ? WHERE id = ?").use { update ->
+                update.setLong(1, now)
+                changedIds.forEach { id ->
+                    update.setString(2, id)
+                    update.executeUpdate()
+                }
+            }
+            changedIds
+        }
+        if (changed.isEmpty()) return
+        db.bumpBookData()
+        changed.forEach { id ->
+            getCollection(id)?.let { collection ->
+                db.onEntityChanged?.invoke("collection", id, "UPSERT", repoJson.encodeToString(Collection.serializer(), collection))
+            }
+        }
+    }
+
     override suspend fun removeBookFromCollection(bookId: String, collectionId: String) {
         db.withConnection { conn ->
             conn.prepareStatement("DELETE FROM book_collections WHERE book_id = ? AND collection_id = ?").use { stmt ->

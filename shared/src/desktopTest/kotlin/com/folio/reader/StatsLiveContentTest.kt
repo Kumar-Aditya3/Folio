@@ -31,6 +31,58 @@ class StatsLiveContentTest {
         "$id-$minutes", id, null, "test", Clock.System.now(), durationMs = minutes * 60_000,
         startPosition = ReadingPosition(id, "test", "chapter", 0, if (manga) "manga-page-1" else "cfi"))
 
+    @Test fun androidReadinessGateOpensForNoSessionsAndRemainsOpenForAllExcluded() = runBlocking<Unit> {
+        withDatabase { db, _ ->
+            val books = JdbcBookRepository(db)
+            val sessions = JdbcReadingSessionRepository(db)
+            val exclusions = JdbcStatsExclusionRepository(db)
+            books.insertBook(Book("book", "A Book", epubHash = "book", epubFileSize = 1), false)
+            val vm = StatisticsViewModel(books, sessions, statsExclusionRepository = exclusions)
+            val lease = vm.keepVisible()
+            try {
+                withTimeout(5_000) { vm.sharedReady.first { it } }
+                assertTrue(vm.sharedState.value.loaded)
+                assertFalse(vm.sharedState.value.hasData)
+                assertFalse(vm.sharedState.value.allSessionsExcluded)
+
+                sessions.insertSession(session("book", 15, manga = false), false)
+                withTimeout(5_000) { vm.sharedState.first { it.hasData } }
+                exclusions.add(Scope.BOOK, "book")
+                val excluded = withTimeout(5_000) { vm.sharedState.first { it.allSessionsExcluded } }
+                assertTrue(excluded.loaded)
+                assertFalse(excluded.hasData)
+                assertTrue(vm.sharedReady.value)
+                assertEquals(1, sessions.getSessionsForBook("book").first().size)
+            } finally { lease.close() }
+        }
+    }
+
+    @Test fun attributedPassagesUseDirectAndGroupExclusionsWithoutDeletingQuotes() = runBlocking<Unit> {
+        withDatabase { db, _ ->
+            val books = JdbcBookRepository(db)
+            val quotes = JdbcQuoteRepository(db)
+            val tags = JdbcTagRepository(db)
+            val exclusions = JdbcStatsExclusionRepository(db)
+            for (id in listOf("direct", "group", "visible")) {
+                books.insertBook(Book(id, "Title $id", epubHash = id, epubFileSize = 1), false)
+                quotes.insertQuote(Quote(id, id, "chapter", "", "Passage $id", deviceId = "test"), false)
+            }
+            tags.insertTag(Tag("private", "Private"), false)
+            tags.addTagToBook("group", "private")
+            val vm = StatisticsViewModel(books, JdbcReadingSessionRepository(db), quoteRepository = quotes,
+                statsExclusionRepository = exclusions, tagRepository = tags)
+            val lease = vm.keepVisible()
+            try {
+                withTimeout(5_000) { vm.sharedRecentQuotes.first { it.size == 3 } }
+                exclusions.add(Scope.BOOK, "direct")
+                exclusions.add(Scope.BOOK_TAG, "private")
+                val shown = withTimeout(5_000) { vm.sharedRecentQuotes.first { it.map { quote -> quote.bookId } == listOf("visible") } }
+                assertEquals("Title visible", shown.single().bookTitle)
+                assertEquals(3, quotes.getAllQuotes().first().size)
+            } finally { lease.close() }
+        }
+    }
+
     @Test fun mostReadUsesTheWholeEligibleFeedAndUpdatesAfterLibraryAndCategoryChanges() = runBlocking<Unit> {
         withDatabase { db, _ ->
             val books = JdbcBookRepository(db)

@@ -72,11 +72,14 @@ fun MangaHistoryScreen(
     historyRepo: MangaHistoryRepository,
     onOpenManga: (MangaHistoryEntry) -> Unit,
     onBack: () -> Unit,
+    resumeChapterIds: Map<String, String> = emptyMap(),
+    onResumeChapter: ((String, String) -> Unit)? = null,
 ) {
     val entries by remember(historyRepo) { historyRepo.observeHistory() }.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     MangaHistoryContent(backend, entries, onOpenManga, onBack,
-        onClearHistory = { scope.launch { historyRepo.clearHistory() } })
+        onClearHistory = { scope.launch { historyRepo.clearHistory() } },
+        resumeChapterIds = resumeChapterIds, onResumeChapter = onResumeChapter)
 }
 
 @Composable
@@ -86,6 +89,8 @@ internal fun MangaHistoryContent(
     onOpenManga: (MangaHistoryEntry) -> Unit,
     onBack: () -> Unit,
     onClearHistory: () -> Unit,
+    resumeChapterIds: Map<String, String> = emptyMap(),
+    onResumeChapter: ((String, String) -> Unit)? = null,
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     val headerState = rememberFolioHeaderState()
@@ -130,7 +135,11 @@ internal fun MangaHistoryContent(
                         }
                         itemsIndexed(group.entries, key = { _, entry -> entry.mangaId }) { index, entry ->
                             FolioHubGroupItem(first = index == 0, last = index == group.entries.lastIndex) {
+                                val chapterId = resumeChapterIds[entry.mangaId]
                                 HistoryRow(backend, entry, onClick = { onOpenManga(entry) },
+                                    onResume = if (onResumeChapter != null && chapterId != null) {
+                                        { onResumeChapter(entry.mangaId, chapterId) }
+                                    } else null,
                                     last = index == group.entries.lastIndex)
                             }
                         }
@@ -139,7 +148,7 @@ internal fun MangaHistoryContent(
             }
 
             FolioTopBar(
-                title = "Manga history",
+                title = "Comic history",
                 collapse = headerState.collapse,
                 modifier = Modifier.align(Alignment.TopCenter),
                 bottomRule = false,
@@ -151,7 +160,7 @@ internal fun MangaHistoryContent(
                 actions = {
                     if (entries.isNotEmpty()) {
                         IconButton(onClick = { confirmClear = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Clear manga history")
+                            Icon(Icons.Filled.Delete, contentDescription = "Clear comic history")
                         }
                     }
                 },
@@ -163,9 +172,9 @@ internal fun MangaHistoryContent(
             com.folio.reader.ui.components.FolioDialog(
                 expanded = true,
                 onDismissRequest = { confirmClear = false },
-                title = "Clear manga history",
+                title = "Clear comic history",
             ) {
-                Text("Clear this manga history list? Reading progress, bookmarks and downloaded chapters will be kept. This cannot be undone.")
+                Text("Clear your comic history? Reading progress, bookmarks and downloaded chapters will be kept. This cannot be undone.")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -190,6 +199,7 @@ private fun HistoryRow(
     backend: com.folio.reader.manga.MangaBackend,
     entry: MangaHistoryEntry,
     onClick: () -> Unit,
+    onResume: (() -> Unit)?,
     last: Boolean,
 ) {
     val interaction = rememberFolioInteraction()
@@ -237,11 +247,13 @@ private fun HistoryRow(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "${formatRelativeTime(entry.updatedAt)} / Open series details",
+                    text = if (onResume == null) "${formatRelativeTime(entry.updatedAt)} / Open series details"
+                        else formatRelativeTime(entry.updatedAt),
                     style = FolioTheme.typography.labelSmall,
                     color = FolioTheme.colors.onSurfaceVariant,
                 )
             }
+            if (onResume != null) TextButton(onClick = onResume) { Text("Resume") }
         }
         if (!last) FolioRule(modifier = Modifier.padding(start = 48.dp + FolioTokens.space3))
     }

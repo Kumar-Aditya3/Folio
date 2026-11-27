@@ -33,12 +33,9 @@ object FolioSettingsCategory {
     const val THEMES = "themes"
     const val DISCOVER = "discover"
 
-    /**
-     * Animations — how much the app and the living room move. Its own destination rather than a
-     * section inside Transparency: a reader looking for "this app is too busy" should not have to
-     * know that the answer is behind the panel about how solid the glass is.
-     */
+    /** Background & animation; the legacy route stays `animations`. */
     const val ANIMATIONS = "animations"
+    /** Materials & motion, including the reduced-motion setting. */
     const val TRANSPARENCY = "transparency"
     const val CUSTOM_THEME = "custom_theme"
     const val DEFAULTS = "defaults"

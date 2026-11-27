@@ -172,13 +172,14 @@ internal fun BookDescription(description: String) {
             .fillMaxWidth()
 
     ) {
-        var expanded by remember { mutableStateOf(false) }
+        var expanded by remember(description) { mutableStateOf(false) }
+        var clipped by remember(description) { mutableStateOf(false) }
         Column(
             modifier = Modifier,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Description",
+                text = "Synopsis",
                 style = FolioTheme.typography.titleSmall,
                 color = FolioTheme.colors.onSurface,
                 fontWeight = FontWeight.SemiBold
@@ -188,9 +189,10 @@ internal fun BookDescription(description: String) {
                 style = FolioTheme.typography.bodyMedium,
                 color = FolioTheme.colors.onSurfaceVariant,
                 maxLines = if (expanded) Int.MAX_VALUE else 5,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow },
             )
-            if (plainDescription.length > 300) {
+            if (clipped || expanded) {
                 TextButton(
                     onClick = { expanded = !expanded }
                 ) {

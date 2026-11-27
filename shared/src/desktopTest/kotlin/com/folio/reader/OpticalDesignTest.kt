@@ -14,11 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import com.folio.reader.settings.MotionPreferences
+import com.folio.reader.settings.ReaderSettings
 import com.folio.reader.settings.ReduceMotionMode
 import com.folio.reader.ui.components.*
 import com.folio.reader.ui.library.*
@@ -63,6 +65,31 @@ class OpticalDesignTest {
         assertFalse(useNavigationRail(900f, 260f))
         assertFalse(useNavigationRail(720f, 800f, 2f))
         assertTrue(useNavigationRail(900f, 700f, 2f))
+    }
+
+    @Test fun paperAndInkFacesKeepReadableTextAndReaderLayersStayDense() {
+        fun passes(ink: Color, stock: Color): Boolean {
+            val a = ink.luminance()
+            val b = stock.luminance()
+            return (maxOf(a, b) + .05f) / (minOf(a, b) + .05f) >= 4.5f
+        }
+        val paper = ThemePack.PAPER_INK
+        assertFalse(paper in ThemePack.ALL, "The desktop's existing picker does not gain a new default")
+        val initial = ReaderSettings(appThemeId = paper.lightAppPaletteId, themeId = paper.lightReaderThemeId)
+        assertEquals(initial.copy(appThemeId = paper.darkAppPaletteId, themeId = paper.darkReaderThemeId), flipThemeMode(initial))
+        assertEquals(initial, flipThemeMode(flipThemeMode(initial)))
+        for (palette in listOf(AppPalette.PAPER_INK, AppPalette.PAPER_INK_NIGHT)) {
+            assertEquals(paper, ThemePack.forPalette(palette))
+            val colors = folioRenderedColors(palette.colors)
+            val roles = elementColorsFor(colors)
+            assertTrue(passes(colors.onBackground, colors.background), palette.id)
+            assertTrue(passes(roles.mutedInk, roles.reference), palette.id)
+            assertTrue(passes(roles.ink, roles.chrome), palette.id)
+        }
+        assertTrue(denseReaderFill(0f) >= .88f)
+        assertTrue(denseReaderFill(.6f) > denseReaderFill(.3f))
+        assertEquals(1f, denseReaderFill(1f), .0001f)
+        assertEquals(1f, denseReaderFill(Float.NaN))
     }
 
     @Test fun fourBackgroundChoicesPersistThroughTheExistingThemeResolver() {

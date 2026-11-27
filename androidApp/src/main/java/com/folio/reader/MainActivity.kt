@@ -1,6 +1,8 @@
 package com.folio.reader
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -11,30 +13,39 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.folio.reader.importer.IncomingContent
 import com.folio.reader.importer.IncomingContentResult
-import com.folio.reader.importer.isAlreadyInLibrary
-import com.folio.reader.importer.isNewImport
+import com.folio.reader.importer.IncomingFileResult
 import com.folio.reader.model.Document
 import com.folio.reader.nav.FolioDestination
 import com.folio.reader.nav.FolioNavCallbacks
@@ -43,6 +54,7 @@ import com.folio.reader.nav.FolioNavModelImpl
 import com.folio.reader.nav.FolioNavShell
 import com.folio.reader.ui.theme.FolioThemeBackground
 import com.folio.reader.ui.components.folioPredictiveBackScale
+import com.folio.reader.ui.components.folioPaper
 import com.folio.reader.ui.components.folioRoomSource
 import com.folio.reader.ui.theme.folioLamp
 import com.folio.reader.ui.theme.folioRoomScrim
@@ -55,6 +67,8 @@ import com.folio.reader.nav.handleFontImport
 import com.folio.reader.nav.handleFullBackupExport
 import com.folio.reader.nav.handleMangaBackupExport
 import com.folio.reader.nav.handleMangaBackupImport
+import com.folio.reader.ui.library.BookImportCollectionsDialog
+import com.folio.reader.ui.library.ContentImportReceiptDialog
 import com.folio.reader.ui.library.LibraryMode
 import com.folio.reader.ui.theme.AppPalette
 import com.folio.reader.ui.theme.atmosphere
@@ -62,14 +76,18 @@ import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FontTheme
 import com.folio.reader.ui.theme.surfaceOpacity
 import com.folio.reader.ui.theme.toFolioColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.UUID
 
 private val FONT_MIMES = arrayOf(
@@ -97,10 +115,7 @@ class MainActivity : ComponentActivity() {
 
     internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal var importStatus by mutableStateOf("")
-    /** Imported books waiting for the collection picker; non-null shows the dialog. */
-    internal var pendingImportBooks by mutableStateOf<List<com.folio.reader.model.Book>?>(null)
-    /** First imported item's route, opened once the shelf prompt is done. */
-    private var pendingImportRoute: String? = null
+    private val navHolder by lazy(LazyThreadSafetyMode.NONE) { ViewModelProvider(this)[NavModelHolder::class.java] }
     internal lateinit var navModel: FolioNavModelImpl
     private var pendingOpenRoute by mutableStateOf<String?>(null)
     private var pendingSurfaceManga = false
@@ -156,10 +171,14 @@ class MainActivity : ComponentActivity() {
             // empty screen flashes" / "manga appear and disappear") and each
             // rebuild leaked its own update-loop scope. Rebind re-points the
             // model at the new activity instance instead.
-            val holder: NavModelHolder = viewModel()
+            val holder = navHolder
             val model = holder.model ?: FolioNavModelImpl(this@MainActivity).also { holder.model = it }
             model.rebind(this@MainActivity)
             val firstRun = remember(model) { com.folio.reader.settings.FirstRunState(this@MainActivity) }
+            fun finishSetupAt(route: String, mode: LibraryMode) {
+                holder.firstRunDestination = route to mode
+                firstRun.finish()
+            }
             LaunchedEffect(model) { model.warmGlobalSettings() }
             // Start the room with the saved palette and motion family. Drawing the
             // defaults while settings load made the opening animation change underneath
@@ -169,27 +188,46 @@ class MainActivity : ComponentActivity() {
                 navModel = model
                 model.navController = navController.takeUnless { firstRun.pending }
             }
-            LaunchedEffect(navController, firstRun.pending, pendingOpenRoute) {
-                val route = pendingOpenRoute ?: return@LaunchedEffect
+            LaunchedEffect(navController, firstRun.pending, pendingOpenRoute, holder.firstRunDestination) {
+                val setupDestination = holder.firstRunDestination
+                val route = setupDestination?.first ?: pendingOpenRoute ?: return@LaunchedEffect
                 if (firstRun.pending) return@LaunchedEffect
                 // FolioNavShell subcomposes NavHost in BoxWithConstraints, after this
                 // parent's effects can run. Wait for its first entry before navigating;
                 // a published controller alone does not mean its graph is installed.
                 navController.currentBackStackEntryFlow.first()
-                if (pendingSurfaceManga) {
+                val mode = setupDestination?.second ?: LibraryMode.MANGA.takeIf { pendingSurfaceManga }
+                if (mode != null) {
                     model.libraryModeLoaded = true
-                    model.libraryMode = LibraryMode.MANGA
+                    model.libraryMode = mode
                 }
                 navController.goToTopLevelTab(if (route in FolioRoutes.BAR_ROUTES) route else FolioRoutes.LIBRARY)
                 if (route !in FolioRoutes.BAR_ROUTES) navController.navigate(route) { launchSingleTop = true }
                 pendingSurfaceManga = false
                 pendingOpenRoute = null
+                holder.firstRunDestination = null
             }
 
-            // ── Document pickers (bodies live in nav/FolioNavModelImporters.kt) ──
+            // First run, Books and Documents share the same one-time, URI-granted picker.
+            var contentPickerOpen by rememberSaveable { mutableStateOf(false) }
+            var contentPickerUnavailable by rememberSaveable { mutableStateOf(false) }
             val pickContent = rememberLauncherForActivityResult(
                 ActivityResultContracts.GetMultipleContents()
-            ) { uris -> importContentUris(uris) }
+            ) { uris ->
+                contentPickerOpen = false
+                importContentUris(uris)
+            }
+            fun launchContentPicker() {
+                if (contentPickerOpen || holder.contentImportProgress != null) return
+                contentPickerOpen = true
+                contentPickerUnavailable = false
+                try {
+                    pickContent.launch(IMPORT_PICKER_MIME)
+                } catch (_: ActivityNotFoundException) {
+                    contentPickerOpen = false
+                    contentPickerUnavailable = true
+                }
+            }
             val pickMangaArchives = rememberLauncherForActivityResult(
                 ActivityResultContracts.GetMultipleContents()
             ) { uris -> importMangaUris(uris) }
@@ -223,19 +261,19 @@ class MainActivity : ComponentActivity() {
             }
 
             // §16 the in-window overlay layer (issue 3). Created *here*, above `callbacks`, so the
-            // model's own actions can raise a pane as well as the screens — the "Import manga"
+            // model's own actions can raise a pane as well as the screens — the "Import comics"
             // chooser below used to be a platform `AlertDialog`, which is a second window and
             // therefore cannot blur. Published on the theme's provider chain further down, which is
             // where the host (and every screen) reads it from.
             val overlayController =
                 com.folio.reader.ui.components.rememberFolioOverlayController()
-            // The "Import manga" chooser's open flag. It is a plain state flag rather than a pane
+            // The "Import comics" chooser's open flag. It is a plain state flag rather than a pane
             // raised straight from the callback because the callback is not a composable scope —
             // the `FolioDialog` below is what turns the flag into a pane.
             var mangaImportChooserOpen by remember { mutableStateOf(false) }
 
             val callbacks = object : FolioNavCallbacks {
-                override fun onImportContent() = pickContent.launch(IMPORT_PICKER_MIME)
+                override fun onImportContent() = launchContentPicker()
                 override fun onImportMangaArchives() = pickMangaArchives.launch(IMPORT_PICKER_MIME)
                 override fun onImportMangaFolder() = pickMangaFolder.launch(null)
                 override fun onImportMangaChoice() {
@@ -354,9 +392,7 @@ class MainActivity : ComponentActivity() {
             // exactly as `folioLightFor` does, so a pack's two faces share one identity
             // and flipping light/dark does not redraw the engraving.
             val packId = remember(appPalette) {
-                com.folio.reader.ui.theme.ThemePack.ALL.firstOrNull {
-                    it.lightAppPaletteId == appPalette.id || it.darkAppPaletteId == appPalette.id
-                }?.id ?: "gallery"
+                com.folio.reader.ui.theme.ThemePack.forPalette(appPalette)?.id ?: "gallery"
             }
             // §16 liquid glass: the capability verdict for this device, provided
             // once at the root so every surface reads it instead of probing the
@@ -444,11 +480,17 @@ class MainActivity : ComponentActivity() {
                 capabilities = glassCapabilities,
                 inFlowGlass = !model.globalSettings.minimalLiquidGlass,
             ) {
+                val fieldPause = remember { mutableStateOf(0) }
+                val fieldOcclusion = com.folio.reader.ui.theme.rememberFolioFieldOcclusion()
                 androidx.compose.runtime.CompositionLocalProvider(
+                    com.folio.reader.ui.theme.LocalFolioFieldPause provides fieldPause,
+                    com.folio.reader.ui.theme.LocalFolioFieldOcclusion provides fieldOcclusion,
                     com.folio.reader.narration.LocalNarrationController provides graph.narration,
                     com.folio.reader.ui.theme.LocalDynamicSchemes provides dynamicSchemes,
                 ) {
-                    FolioTheme.AppTheme(
+                     val keyboardShowing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                     com.folio.reader.ui.theme.FolioFieldPause(overlayController.isOpen || keyboardShowing || backProgress > 0f)
+                     FolioTheme.AppTheme(
                         palette = appPalette,
                         fontTheme = FontTheme.byId(model.globalSettings.fontThemeId),
                         colors = appColors,
@@ -466,6 +508,7 @@ class MainActivity : ComponentActivity() {
                         // apart. See ui/theme/Motion.kt.
                         motion = model.globalSettings.motion,
                         materials = model.globalSettings.materials,
+                        fieldOverrides = model.globalSettings.fieldOverrides,
                     ) {
                     val backReturnScope = androidx.compose.runtime.rememberCoroutineScope()
                     var backReturnJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -555,20 +598,20 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                     val folioFieldPx = remember {
                         androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)
                     }
-                    val folioBackdrop = com.folio.reader.ui.theme.FolioBackdrop(
+                     val ambientLight = com.folio.reader.ui.theme.rememberAmbientLight()
+                     val folioBackdrop = com.folio.reader.ui.theme.FolioBackdrop(
                         atmos = folioAtmos,
                         strength = folioAtmos.fieldTintStrength,
                         shift = com.folio.reader.ui.theme.LocalFolioDaylight.current.let {
                             it.azimuth * it.intensity
                         },
                         tint = ambientShown,
-                        ambient = com.folio.reader.ui.theme.LocalFolioAmbient.current,
+                         ambient = ambientLight,
                         fieldSize = folioFieldPx,
                         lamp = folioLamp,
                     )
                     androidx.compose.runtime.CompositionLocalProvider(
-                        com.folio.reader.ui.theme.LocalFolioAmbient provides
-                            com.folio.reader.ui.theme.rememberAmbientLight(),
+                         com.folio.reader.ui.theme.LocalFolioAmbient provides ambientLight,
                         // The room is lit by what is being read. One field sits under
                         // every screen, and a screen cannot hand a colour *up* to the
                         // ground it stands on — so it writes into this holder and the
@@ -615,20 +658,6 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                         // §16 the in-window overlay layer. See FolioOverlayHost.
                         com.folio.reader.ui.components.LocalFolioOverlay provides
                             overlayController,
-                        // The field's occlusion counter. A route that covers the ground plane
-                        // completely and opaquely — the three readers — calls FolioFieldOccluder()
-                        // and the field leaves the composition entirely while it is on screen.
-                        //
-                        // This has to be a composition exit rather than a draw-time skip, and that
-                        // is the whole point: the field's clock lives inside Mirage as a
-                        // `LaunchedEffect` running `withFrameNanos` every vsync, and a
-                        // `LaunchedEffect` only stops when it leaves the composition. Gating the
-                        // *draw* would leave a full-rate frame request alive behind an opaque page.
-                        // Until this local is provided the mechanism is inert (the default is null,
-                        // so rememberFolioFieldVisible() returns true), which is why it is wired
-                        // here rather than left to each reader.
-                        com.folio.reader.ui.theme.LocalFolioFieldOcclusion provides
-                            com.folio.reader.ui.theme.rememberFolioFieldOcclusion(),
                     ) {
                     com.folio.reader.tumble.PicaOverlayHost()
                     // The app's ground plane — one unified field behind every screen.
@@ -709,7 +738,14 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                             Box(Modifier.matchParentSize().folioRoomScrim())
                         }
                         if (firstRun.pending) {
-                            com.folio.reader.settings.FirstRunSetup(model, firstRun)
+                            com.folio.reader.settings.FirstRunSetup(
+                                settings = model.globalSettings,
+                                state = firstRun,
+                                onSettingsChange = model::updateSettings,
+                                onAddContent = ::launchContentPicker,
+                                onBrowseManga = { finishSetupAt(FolioRoutes.MANGA_BROWSE, LibraryMode.MANGA) },
+                                importing = contentPickerOpen || holder.contentImportProgress != null,
+                            )
                         } else FolioNavShell(
                             navController = navController,
                             showBottomBar = showBottomBar,
@@ -744,39 +780,68 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                                 .navigationBarsPadding(),
                             contentAlignment = Alignment.BottomCenter
                         ) {
-                            com.folio.reader.ui.components.FolioStatusBanner(importStatus)
+                            val contentStatus = holder.contentImportProgress
+                                ?: "No Android file picker is available.".takeIf { contentPickerUnavailable }
+                            if (contentStatus != null) {
+                                Text(contentStatus, Modifier.folioPaper().padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                                    color = FolioTheme.colors.onSurface, style = FolioTheme.typography.labelLarge)
+                            } else {
+                                com.folio.reader.ui.components.FolioStatusBanner(importStatus)
+                            }
                         }
 
-                        // Post-import shelf prompt: file the batch into collections
-                        // (Main pre-checked — that is where the imports already are),
-                        // then open the first imported item.
-                        pendingImportBooks?.takeUnless { firstRun.pending }?.let { books ->
-                            val graph = (application as FolioApplication).graph
-                            val shelfCollections by remember(graph) {
-                                graph.collectionRepository.getAllCollections()
-                            }.collectAsState(initial = emptyList())
-                            if (shelfCollections.isNotEmpty()) {
-                                com.folio.reader.ui.library.BookImportCollectionsDialog(
-                                    bookCount = books.size,
+                        holder.contentImportReceipts.firstOrNull()?.let { receipt ->
+                            var organizing by rememberSaveable { mutableStateOf(false) }
+                            val bookIds = remember(receipt) {
+                                receipt.files.mapNotNull { (it.result as? IncomingContentResult.ImportedBook)?.book?.id }.toSet()
+                            }
+                            if (organizing && bookIds.isNotEmpty()) {
+                                val shelfCollections by remember(graph) {
+                                    graph.collectionRepository.getAllCollections()
+                                }.collectAsState(initial = emptyList())
+                                BookImportCollectionsDialog(
+                                    bookCount = bookIds.size,
                                     collections = shelfCollections,
                                     onCreate = { name ->
-                                        graph.collectionRepository.getCollectionByName(name)?.id
-                                            ?: graph.collectionRepository.createCollection(name).id
+                                        withContext(Dispatchers.IO) {
+                                            graph.collectionRepository.getCollectionByName(name)?.id
+                                                ?: graph.collectionRepository.createCollection(name).id
+                                        }
                                     },
                                     onSave = { ids ->
                                         withContext(Dispatchers.IO) {
-                                            val target = ids.ifEmpty {
-                                                setOf(requireNotNull(graph.collectionRepository.defaultCollection()) {
-                                                    "No default collection is available."
-                                                }.id)
-                                            }
-                                            books.forEach { book -> graph.collectionRepository.assign(book.id, target) }
+                                            graph.collectionRepository.addBooksToCollections(bookIds, ids)
                                         }
                                     },
-                                    onDismiss = {
-                                        pendingImportBooks = null
-                                        openPendingImportRoute()
-                                    }
+                                    onDismiss = { organizing = false },
+                                    addOnly = true,
+                                )
+                            } else {
+                                ContentImportReceiptDialog(
+                                    files = receipt.files,
+                                    restoredProgress = receipt.restoredProgress,
+                                    onOpen = open@{ result ->
+                                        val route = result.openRoute() ?: return@open
+                                        if (!holder.consumeImportReceipt(receipt)) return@open
+                                        if (firstRun.pending) {
+                                            val mode = when (result) {
+                                                is IncomingContentResult.ImportedDocument,
+                                                is IncomingContentResult.DuplicateDocument -> LibraryMode.DOCUMENTS
+                                                else -> LibraryMode.BOOKS
+                                            }
+                                            finishSetupAt(route, mode)
+                                        } else {
+                                            navController.navigate(route) { launchSingleTop = true }
+                                        }
+                                    },
+                                    onOrganize = if (bookIds.isNotEmpty()) ({ organizing = true }) else null,
+                                    onDone = {
+                                        if (holder.consumeImportReceipt(receipt) && firstRun.pending &&
+                                            receipt.files.any { it.libraryTitle != null }) {
+                                            firstRun.finish()
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -788,13 +853,13 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                         // exactly as the masthead does). It is the other half of the rule that
                         // nothing glassy may be placed inside the room rung.
                         //
-                        // The "Import manga" chooser: a pane in this window rather than a platform
+                        // The "Import comics" chooser: a pane in this window rather than a platform
                         // `AlertDialog` in its own, which is what lets it be glass at all. It sits
                         // here rather than in a screen because the model raises it.
                         com.folio.reader.ui.components.FolioDialog(
                             expanded = mangaImportChooserOpen,
                             onDismissRequest = { mangaImportChooserOpen = false },
-                            title = "Import manga",
+                            title = "Import comics",
                         ) {
                             androidx.compose.material3.DropdownMenuItem(
                                 text = { androidx.compose.material3.Text("Archive files") },
@@ -843,127 +908,81 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
         if (uris.isEmpty()) return
 
         val graph = (application as FolioApplication).graph
-        appScope.launch(Dispatchers.IO) {
-            val temporaryFiles = mutableListOf<File>()
-            try {
-                var unreadableFiles = 0
-                var unreadableReason: String? = null
-                val incoming = uris.mapIndexedNotNull { index, uri ->
-                    withContext(Dispatchers.Main) {
-                        importStatus = "Copying ${index + 1}/${uris.size}..."
-                    }
-                    runCatching {
-                        val displayName = contentDisplayName(uri, index)
-                        val mimeType = contentResolver.getType(uri)
-                        val extension = displayName.substringAfterLast('.', "")
-                            .lowercase()
-                            .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) }
-                        val tempFile = File(
-                            cacheDir,
-                            "incoming_${UUID.randomUUID()}${extension?.let { ".$it" }.orEmpty()}"
-                        )
-                        temporaryFiles += tempFile
-                        val (digest, streamedBytes) = copyIncomingUri(uri, tempFile, displayName, mimeType)
-                        IncomingContent(
-                            path = tempFile.absolutePath,
-                            filename = displayName,
-                            mimeType = mimeType,
-                            // Trust the digest only if it covers every byte the importer will read;
-                            // anything shorter falls back to hashing the file here.
-                            sha256 = digest.takeIf { tempFile.length() == streamedBytes }
-                        )
-                    }.onFailure { error ->
-                        if (error is kotlinx.coroutines.CancellationException) throw error
-                        unreadableFiles++
-                        if (unreadableReason == null) unreadableReason = error.message
-                        withContext(Dispatchers.Main) {
-                            importStatus = "Import failed: ${error.message ?: "unable to read content"}"
-                        }
-                    }.getOrNull()
-                }
-
-                if (incoming.isEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        importStatus = com.folio.reader.importer.importResultSummary(emptyList(), unreadableFiles) +
-                            (unreadableReason?.let { ". $it" } ?: "")
-                    }
-                    return@launch
-                }
-                withContext(Dispatchers.Main) {
-                    importStatus = "Importing ${incoming.size} file(s)..."
-                }
-                val results = graph.incomingContentCoordinator.importMany(incoming)
-                var restored = 0
-                // Only genuinely new books earn the import handling — adopting cloud progress,
-                // kicking the embedding backfill, and asking which shelf to file them on. An
-                // already-imported book has all three already, so it just opens.
-                val importedBooks = results.mapNotNull {
-                    (it as? IncomingContentResult.ImportedBook)?.book
-                }
-                val duplicates = results.count { it.isAlreadyInLibrary }
-                importedBooks.forEach { book ->
-                    restored += runCatching {
-                        graph.syncEngine?.adoptCloudProgressForBook(
-                            book.id,
-                            book.epubHash
-                        ) ?: 0
-                    }.getOrDefault(0)
-                }
-                if (importedBooks.isNotEmpty()) {
-                    // Import no longer embeds inline (see FolioApplication's BookImporter wiring).
-                    // Kick the backfill worker so the just-imported books get their vectors in the
-                    // background now, rather than only on the next app launch's scheduled run.
-                    com.folio.reader.work.EmbeddingBackfillScheduler.schedule(applicationContext)
-                }
-                val successful = results.count { it.isNewImport }
-                // Open what was just added; otherwise fall back to the existing item.
-                val firstRoute = results.firstNotNullOfOrNull { it.freshRoute() }
-                    ?: results.firstNotNullOfOrNull { it.openRoute() }
-                val failure = results.firstNotNullOfOrNull { it.failureReason() }
-                withContext(Dispatchers.Main) {
-                    importStatus = com.folio.reader.importer.importResultSummary(results, unreadableFiles)
-                    if (successful == 0 && duplicates == 0 && failure != null) importStatus += ". $failure"
-                    if (restored > 0) {
-                        importStatus += " • progress restored from cloud"
-                    }
-                    // Imported books get the shelf prompt before anything opens:
-                    // the batch already sits on Main, and this is the one moment
-                    // filing them elsewhere is a single tap (the manga library's
-                    // add-to-library prompt, on the books side).
-                    if (importedBooks.isNotEmpty()) {
-                        pendingImportRoute = firstRoute
-                        pendingImportBooks = importedBooks
-                    } else if (firstRoute != null) {
-                        val controller =
-                            if (::navModel.isInitialized) navModel.navController else null
-                        if (controller != null) {
-                            controller.navigate(firstRoute)
-                        } else {
-                            pendingOpenRoute = firstRoute
+        val context = applicationContext
+        val resolver = context.contentResolver
+        val holder = navHolder
+        holder.viewModelScope.launch {
+            holder.contentImportLock.withLock {
+                holder.contentImportProgress = "Reading selected files..."
+                try {
+                    val receipt = withContext(Dispatchers.IO) {
+                        val temporaryFiles = mutableListOf<File>()
+                        try {
+                            val unreadable = mutableMapOf<Int, IncomingFileResult>()
+                            val incoming = uris.mapIndexedNotNull { index, uri ->
+                                withContext(Dispatchers.Main) {
+                                    holder.contentImportProgress = "Copying file ${index + 1} of ${uris.size}..."
+                                }
+                                val displayName = resolver.contentDisplayName(uri, index)
+                                try {
+                                    val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+                                    val extension = displayName.substringAfterLast('.', "").lowercase()
+                                        .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) }
+                                    val tempFile = File(
+                                        context.cacheDir,
+                                        "incoming_${UUID.randomUUID()}${extension?.let { ".$it" }.orEmpty()}"
+                                    )
+                                    temporaryFiles += tempFile
+                                    val (hash, bytes) = resolver.copyIncomingUri(uri, tempFile, displayName, mimeType)
+                                    IncomingContent(tempFile.absolutePath, displayName, mimeType,
+                                        sha256 = hash.takeIf { tempFile.length() == bytes })
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    val reason = when (error) {
+                                        is SecurityException -> "Folio does not have permission to read this file."
+                                        is FileNotFoundException -> "The selected file could not be found or opened."
+                                        else -> error.message ?: "Unable to read this file."
+                                    }
+                                    unreadable[index] = IncomingFileResult(displayName, IncomingContentResult.IoError(reason))
+                                    null
+                                }
+                            }
+                            withContext(Dispatchers.Main) { holder.contentImportProgress = "Adding files to the library..." }
+                            val imported = graph.incomingContentCoordinator.importManyWithDetails(incoming).iterator()
+                            val files = uris.indices.map { unreadable[it] ?: imported.next() }
+                            val newBooks = files.mapNotNull { (it.result as? IncomingContentResult.ImportedBook)?.book }
+                            var restoredProgress = false
+                            newBooks.forEach { book ->
+                                try {
+                                    if ((graph.syncEngine?.adoptCloudProgressForBook(book.id, book.epubHash) ?: 0) > 0) {
+                                        restoredProgress = true
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    // The local import succeeded even if cloud progress was unavailable.
+                                }
+                            }
+                            if (newBooks.isNotEmpty()) {
+                                runCatching { com.folio.reader.work.EmbeddingBackfillScheduler.schedule(context) }
+                            }
+                            ContentImportReceipt(files, restoredProgress)
+                        } finally {
+                            temporaryFiles.forEach { runCatching { it.delete() } }
                         }
                     }
+                    holder.contentImportReceipts = holder.contentImportReceipts + receipt
+                } finally {
+                    holder.contentImportProgress = null
                 }
-            } finally {
-                temporaryFiles.forEach { runCatching { it.delete() } }
             }
         }
     }
 
-    /** Opens the first imported item once the shelf prompt is done with it. */
-    private fun openPendingImportRoute() {
-        val route = pendingImportRoute ?: return
-        pendingImportRoute = null
-        val controller = if (::navModel.isInitialized) navModel.navController else null
-        if (controller != null) {
-            controller.navigate(route)
-        } else {
-            pendingOpenRoute = route
-        }
-    }
-
-    private fun contentDisplayName(uri: Uri, index: Int): String =
+    private fun ContentResolver.contentDisplayName(uri: Uri, index: Int): String =
         runCatching {
-            contentResolver.query(
+            query(
                 uri,
                 arrayOf(OpenableColumns.DISPLAY_NAME),
                 null,
@@ -975,7 +994,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
         }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')
                 ?.takeIf { it.isNotBlank() }
-            ?: "shared_$index"
+            ?: "File ${index + 1}"
 
     /**
      * Streams [uri] into [destination], digesting the bytes on the way past so the importer can
@@ -986,7 +1005,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
      *
      * @return the content digest and how many bytes were written.
      */
-    private fun copyIncomingUri(
+    private fun ContentResolver.copyIncomingUri(
         uri: Uri,
         destination: File,
         displayName: String,
@@ -1004,7 +1023,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
             MAX_INCOMING_SOURCE_BYTES
         }
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-        return contentResolver.openInputStream(uri)?.use { input ->
+        return openInputStream(uri)?.use { input ->
             destination.outputStream().use { output ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 var total = 0L
@@ -1033,24 +1052,6 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
         else -> null
     }
 
-    /** Route for a file this batch actually added — opened in preference to an existing item. */
-    private fun IncomingContentResult.freshRoute(): String? = when (this) {
-        is IncomingContentResult.ImportedBook -> FolioDestination.reader(book.id)
-        is IncomingContentResult.ImportedDocument ->
-            FolioDestination.documentReader(document.id)
-        else -> null
-    }
-
-    private fun IncomingContentResult.failureReason(): String? = when (this) {
-        is IncomingContentResult.Unsupported -> reason
-        is IncomingContentResult.Unsafe -> reason
-        is IncomingContentResult.Corrupt -> reason
-        is IncomingContentResult.Encrypted -> reason
-        is IncomingContentResult.TooLarge -> reason
-        is IncomingContentResult.IoError -> reason
-        else -> null
-    }
-
     /** Imports CBZ/ZIP manga archives into the local manga source. */
     private fun importMangaUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -1061,7 +1062,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
             var restored = 0
             for ((index, uri) in uris.withIndex()) {
                 withContext(Dispatchers.Main) {
-                    importStatus = "Importing manga ${index + 1}/${uris.size}..."
+                    importStatus = "Importing comic archive ${index + 1}/${uris.size}..."
                 }
                 val displayName = runCatching {
                     contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -1093,7 +1094,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                     imported++
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
-                        importStatus = "Manga import failed: ${e.message ?: "unknown error"}"
+                        importStatus = "Comic import failed: ${e.message ?: "unknown error"}"
                     }
                 } finally {
                     tempFile.delete()
@@ -1102,7 +1103,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
 
             withContext(Dispatchers.Main) {
                 if (imported > 0) {
-                    importStatus = if (imported == 1) "Imported 1 manga" else "Imported $imported manga"
+                    importStatus = if (imported == 1) "Imported 1 comic" else "Imported $imported comics"
                     if (restored > 0) importStatus += " • progress restored from cloud"
                 }
             }
@@ -1113,7 +1114,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
     private fun importMangaFolderUri(treeUri: Uri) {
         val graph = (application as FolioApplication).graph
         appScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) { importStatus = "Reading manga folder..." }
+            withContext(Dispatchers.Main) { importStatus = "Reading comic folder..." }
             try {
                 val docFile = androidx.documentfile.provider.DocumentFile.fromTreeUri(this@MainActivity, treeUri)
                     ?: throw IllegalArgumentException("Cannot read selected folder")
@@ -1136,7 +1137,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
                     return@launch
                 }
                 val seriesName = graph.mangaBackend.localSource.importFolder(folderName, archives) { done, total ->
-                    withContext(Dispatchers.Main) { importStatus = "Importing manga folder... $done/$total" }
+                    withContext(Dispatchers.Main) { importStatus = "Importing comic folder... $done/$total" }
                 }
                 val entryId = com.folio.reader.manga.mangaId(com.folio.reader.manga.LOCAL_SOURCE_ID, seriesName)
                 graph.mangaRepository.upsert(
@@ -1226,7 +1227,7 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
         val content = mutableListOf<Uri>()
         uris.forEach { uri ->
             val path = uri.path.orEmpty()
-            val type = contentResolver.getType(uri).orEmpty()
+            val type = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
                 .ifBlank { intent.type.orEmpty() }
             val isManga = path.endsWith(".cbz", ignoreCase = true) ||
                 path.endsWith(".zip", ignoreCase = true) ||
@@ -1352,9 +1353,22 @@ com.folio.reader.experience.ReadingEnvironmentProvider(graph.settingsRepository,
     }
 }
 
-/** Retains [FolioNavModelImpl] (and every tab view model it owns) across rotation. */
+internal data class ContentImportReceipt(val files: List<IncomingFileResult>, val restoredProgress: Boolean)
+
+/** Retains navigation and active content imports across activity recreation. */
 // Public: the ViewModel provider instantiates it reflectively — a private class
 // crashes with IllegalAccessException on first access.
 class NavModelHolder : ViewModel() {
     var model: FolioNavModelImpl? = null
+
+    internal var firstRunDestination by mutableStateOf<Pair<String, LibraryMode>?>(null)
+    internal val contentImportLock = Mutex()
+    internal var contentImportProgress by mutableStateOf<String?>(null)
+    internal var contentImportReceipts by mutableStateOf<List<ContentImportReceipt>>(emptyList())
+
+    internal fun consumeImportReceipt(receipt: ContentImportReceipt): Boolean {
+        if (contentImportReceipts.firstOrNull() !== receipt) return false
+        contentImportReceipts = contentImportReceipts.drop(1)
+        return true
+    }
 }

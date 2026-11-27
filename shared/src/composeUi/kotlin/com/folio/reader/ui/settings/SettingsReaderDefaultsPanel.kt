@@ -79,7 +79,7 @@ fun ReaderDefaultsPanel(
     ) {
         Text(
             "These are the values an item starts with. The first time you open a book or a " +
-                "manga it takes its own copy, so changing a default afterwards never disturbs " +
+                "comic it takes its own copy, so changing a default afterwards never disturbs " +
                 "something you are in the middle of — the reader's own controls do that.",
             style = FolioTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
@@ -187,7 +187,7 @@ fun ReaderDefaultsPanel(
             onApply = onApplyToOpenedBooks,
         )
 
-        FolioEyebrow("Manga", accent = colors.accentDiscovery)
+        FolioEyebrow("Comics", accent = colors.accentDiscovery)
         DropdownMenuButton(
             label = "Reading mode",
             selected = mangaDefaultMode.readableLabel(),
@@ -200,15 +200,13 @@ fun ReaderDefaultsPanel(
         )
         Text(
             "Webtoon runs the pages end to end with no seams — right for long-strip releases. " +
-                "The paged modes move one page at a time; right to left is how print manga is " +
-                "read.",
+                "The paged modes move one page at a time. Choose right to left for editions printed that way.",
             style = FolioTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
         )
         InheritanceEscapeHatch(
             count = mangaOverrideCount,
-            noun = "manga",
-            plural = "manga",
+            noun = "comic",
             confirmBody = "Their saved reading mode is dropped, so each one opens in the " +
                 "default mode above. Reading progress and downloads are untouched.",
             onApply = onApplyToOpenedManga,

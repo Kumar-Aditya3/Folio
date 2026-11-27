@@ -345,8 +345,13 @@ fun applyLamp(over: Color, lamp: FolioLampLight, x: Float, y: Float): Color {
  */
 @Composable
 fun Modifier.folioLamp(lamp: FolioLamp): Modifier {
+    val android = LocalFolioAndroidAppearance.current
+    if (!rememberFolioFieldVisible() || (android &&
+        (!LocalFolioWindowVisible.current || LocalMotion.current.fieldIntensityFactor <= 0f ||
+            folioFieldChoiceFor(LocalFolioPackId.current, LocalFolioFieldOverrides.current) == FolioFieldChoice.Plain))
+    ) return this
     val atmos = FolioTheme.atmosphere
-    val motion = rememberMotionEnabled()
+    val motion = !android && rememberMotionEnabled() && !LocalMotion.current.reduced
     // The metallic-sheen knob. The lamp is the room's corner glow — the biggest, most
     // corner-anchored light in the app — so it dims with every other catch. Applied
     // here, at the draw, and never in [lampOf]: that function and [applyLamp] are the
@@ -354,6 +359,7 @@ fun Modifier.folioLamp(lamp: FolioLamp): Modifier {
     // them would make the guard describe the preference. Scaling *down* only ever
     // returns contrast; the solved peak stays a ceiling either way.
     val sheenGain = folioSheenGain()
+    if (sheenGain <= 0f || lamp.authored.strength(atmos.isDark) <= 0f) return this
     // Started only when the lamp actually has somewhere to move. The clock's own loop is
     // `withFrameNanos` per tick (see [rememberSlowPhases]), and a `withFrameNanos` is a frame
     // *request*: run unconditionally, it asked the Choreographer for a frame ten times a second

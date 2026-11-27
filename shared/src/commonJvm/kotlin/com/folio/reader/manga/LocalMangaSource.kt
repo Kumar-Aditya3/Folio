@@ -140,7 +140,7 @@ class LocalMangaSource(private val localDir: File) {
                     .filter { it.isFile && isImageName(it.name) }
                     .forEach { it.copyTo(File(chapterDir, it.name), overwrite = true) }
             } else {
-                require(isSupportedArchive(source)) { "Unsupported manga archive: ${source.name}" }
+                require(isSupportedArchive(source)) { "Unsupported comic archive: ${source.name}" }
                 var target = File(seriesDir, source.name)
                 var counter = 1
                 while (target.exists()) {

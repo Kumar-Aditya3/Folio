@@ -52,7 +52,12 @@ fun FolioAndroidMotionEnvironment(content: @Composable () -> Unit) {
         context.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),false,settings)
         onDispose { lifecycle.removeObserver(observer); context.contentResolver.unregisterContentObserver(settings) }
     }
-    CompositionLocalProvider(LocalFolioWindowVisible provides visible, LocalFolioMotionAllowed provides (visible && allowed),content = content)
+    CompositionLocalProvider(
+        LocalFolioWindowVisible provides visible,
+        LocalFolioMotionAllowed provides (visible && allowed),
+        LocalFolioAndroidAppearance provides true,
+        content = content,
+    )
 }
 
 @Composable

@@ -21,10 +21,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +53,8 @@ fun CloudSyncSettingsPanel(
     var accountEmail by remember(credentials.syncAccountEmail) { mutableStateOf(credentials.syncAccountEmail) }
     var accountPassword by remember(credentials.syncAccountPassword) { mutableStateOf(credentials.syncAccountPassword) }
     val isConnected = credentials.firebaseApiKey.isNotBlank() && credentials.firebaseProjectId.isNotBlank()
+    val stockStatus = com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current
+    var showConfiguration by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -63,6 +67,19 @@ fun CloudSyncSettingsPanel(
             onSyncNow = onSyncNow
         )
 
+        if (stockStatus) {
+            val lastSuccess = listOfNotNull(syncState.lastFullSyncAt, syncState.lastIncrementalSyncAt).maxOrNull()
+            val lastSyncLabel = lastSuccess?.let { instant ->
+                java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                    .format(java.util.Date(instant.toEpochMilliseconds()))
+            }
+            Text(lastSyncLabel?.let { "Last successful sync: $it" } ?: "No successful sync yet",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { showConfiguration = !showConfiguration }) {
+                Text(if (showConfiguration) "Hide connection settings" else "Configure connection")
+            }
+        }
+
         // No inner surface: the category scaffold already wraps this whole panel in a
         // single glass veil. A folioPanel here stacked an opaque, hard-rimmed slab inside
         // that glass — the "box within the glass" that also made Cloud Sync read opaque.
@@ -72,6 +89,7 @@ fun CloudSyncSettingsPanel(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+                if (!stockStatus || showConfiguration) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.material3.Icon(
                         imageVector = if (isConnected) androidx.compose.material.icons.Icons.Filled.CheckCircle
@@ -143,11 +161,8 @@ fun CloudSyncSettingsPanel(
                                     syncAccountPassword = accountPassword.trim()
                                 )
                             )
-                            onSettingsChange(
-                                settings.copy(
-                                    cloudSyncEnabled = true // Enable cloud sync when credentials saved
-                                )
-                            )
+                             onSettingsChange(settings.copy(cloudSyncEnabled = true))
+                             showConfiguration = false
                         },
                         enabled = apiKey.isNotBlank() && projectId.isNotBlank() &&
                                 (apiKey != credentials.firebaseApiKey || projectId != credentials.firebaseProjectId ||
@@ -172,6 +187,7 @@ fun CloudSyncSettingsPanel(
                             Text("Disconnect")
                         }
                     }
+                }
                 }
 
                 // Cloud sync opt-in toggle and granular controls

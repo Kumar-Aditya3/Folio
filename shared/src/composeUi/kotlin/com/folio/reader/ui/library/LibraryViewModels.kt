@@ -248,47 +248,24 @@ class LibraryViewModel(
         }
     }
 
-    /**
-     * Bulk collection picker, opened from the selection top bar — the books
-     * counterpart of the manga and document pickers, so all three libraries
-     * offer the same hold-select-and-shelve gesture. The initial check set is
-     * the collections shared by *every* selected book (the manga picker's
-     * intersection rule): what is checked is each book's complete membership
-     * after apply, so unchecking removes as deliberately as checking adds.
-     */
-    val bulkCollectionPickerInitial = MutableStateFlow<Set<String>?>(null)
-    private var bulkPickerBookIds: Set<String>? = null
+    /** The book ids captured on opening the Add picker, independent of later selection changes. */
+    private val _bulkPickerBookIds = MutableStateFlow<Set<String>?>(null)
+    val bulkPickerBookIds: StateFlow<Set<String>?> = _bulkPickerBookIds
 
     fun requestBulkCollections() {
-        val ids = selectedBookIds.value
-        if (ids.isEmpty()) return
-        bulkPickerBookIds = ids
-        scope.launch {
-            val memberships: List<Set<String>> = ids.map { bookId ->
-                collectionRepository.getCollectionsForBook(bookId).mapTo(mutableSetOf()) { it.id }
-            }
-            if (bulkPickerBookIds == ids) {
-                bulkCollectionPickerInitial.value =
-                    memberships.reduceOrNull { a, b -> a intersect b } ?: emptySet()
-            }
-        }
+        _bulkPickerBookIds.value = selectedBookIds.value.takeIf { it.isNotEmpty() }
     }
 
     fun closeBulkPicker() {
-        bulkCollectionPickerInitial.value = null
-        bulkPickerBookIds = null
-        // The picked books have been re-shelved and may no longer be on the current
-        // shelf; drop the selection so stale off-screen selections don't linger.
-        clearSelection()
+        _bulkPickerBookIds.value = null
     }
 
     /** Saves the picker session's books; failures stay visible in the confirmation dialog. */
     suspend fun applyBulkCollections(collectionIds: Set<String>) {
-        val ids = checkNotNull(bulkPickerBookIds) { "No books are selected." }
-        val target = collectionIds.ifEmpty {
-            setOf(requireNotNull(collectionRepository.defaultCollection()) { "No default collection is available." }.id)
-        }
-        ids.forEach { bookId -> collectionRepository.assign(bookId, target) }
+        val ids = checkNotNull(_bulkPickerBookIds.value) { "No books are selected." }
+        if (collectionIds.isEmpty()) return
+        collectionRepository.addBooksToCollections(ids, collectionIds)
+        clearSelection()
     }
 
     /** Creates (or finds) a collection by name; the picker's inline "new shelf" row. */

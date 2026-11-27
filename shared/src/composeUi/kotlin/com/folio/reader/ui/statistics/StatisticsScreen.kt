@@ -75,10 +75,9 @@ import com.folio.reader.ui.components.rememberLegibleAccent
 import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
-import com.folio.reader.ui.theme.LocalFolioBarInset
+import com.folio.reader.ui.theme.LocalMotion
 import com.folio.reader.ui.theme.atmosphere
 import com.folio.reader.ui.theme.paneFill
-import com.folio.reader.ui.theme.rememberMotionEnabled
 import kotlinx.coroutines.launch
 import com.folio.reader.ui.theme.MotionKey
 import com.folio.reader.ui.theme.rememberMotionAnimation
@@ -150,6 +149,7 @@ fun StatisticsTabContent(
     onOpenQuote: (RecentQuote) -> Unit = {},
     mangaBackend: com.folio.reader.manga.MangaBackend? = null,
     onMangaClick: (String) -> Unit = {},
+    onOpenLibrary: (() -> Unit)? = null,
 ) {
     val windowVisible = com.folio.reader.ui.theme.LocalFolioWindowVisible.current
     androidx.compose.runtime.DisposableEffect(viewModel, windowVisible) {
@@ -182,22 +182,20 @@ fun StatisticsTabContent(
     // Sync when the host pushes a new value (e.g. after external settings change).
     LaunchedEffect(initialGoalMinutes) { goalMinutes = initialGoalMinutes }
 
-    // Rule 19: one spec for both halves of the cross-fade, from the motion table. The `motionEnabled`
-    // branch this used to carry is gone — reduce-motion now shortens the fade rather than removing
-    // it, so the two blocks stay a cross-fade and simply get quicker.
-    val motionEnabled = rememberMotionEnabled()
     val handoffSpec = rememberMotionAnimation<Float>(MotionKey.StatsHandoffFade)
+    val reducedMotion = LocalMotion.current.reduced
+    val showContent = ready && (stats.hasData || stats.allSessionsExcluded || mangaStatsRepo == null || mangaStats != null)
 
     // Re-tap on the Stats nav item scrolls the tab back to its top. The tab
     // renders inside the library host's tab area, so the bus is the only way
     // the re-tap reaches this scrollable.
     val listState = rememberLazyListState()
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, reducedMotion) {
         com.folio.reader.ui.components.FolioTabReselect.events.collect { (route, _) ->
             if (route == "stats" &&
                 (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
             ) {
-                listState.animateScrollToItem(0)
+                if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
             }
         }
     }
@@ -213,7 +211,7 @@ fun StatisticsTabContent(
     // Rule 19: under reduce-motion the fade collapses to 0ms, which is a plain
     // swap — the same information, none of the motion.
     AnimatedVisibility(
-        visible = !ready,
+        visible = !showContent,
         enter = EnterTransition.None,
         exit = fadeOut(handoffSpec),
     ) {
@@ -221,7 +219,7 @@ fun StatisticsTabContent(
     }
 
     AnimatedVisibility(
-        visible = ready,
+        visible = showContent,
         enter = fadeIn(handoffSpec),
         exit = ExitTransition.None,
     ) {
@@ -239,6 +237,7 @@ fun StatisticsTabContent(
             onOpenQuote = onOpenQuote,
             mangaBackend = mangaBackend,
             onMangaClick = onMangaClick,
+            onOpenLibrary = onOpenLibrary,
         )
     }
 }
@@ -264,10 +263,11 @@ internal fun StatisticsContent(
     onOpenQuote: (RecentQuote) -> Unit,
     mangaBackend: com.folio.reader.manga.MangaBackend?,
     onMangaClick: (String) -> Unit,
+    onOpenLibrary: (() -> Unit)? = null,
 ) {
     StatsPage(state = listState) {
         // ── Rule 8 — an exclusion the user cannot see is invisible behavior ──
-        if (exclusions.isNotEmpty() && onOpenExclusions != null) {
+        if (exclusions.isNotEmpty() && onOpenExclusions != null && !stats.allSessionsExcluded) {
             item {
                 StatsExclusionsNotice(onOpenExclusions)
             }
@@ -277,11 +277,17 @@ internal fun StatisticsContent(
         // zeroed charts. Manga is tracked separately and can still carry data of
         // its own, so it keeps its section beneath the note. ──
         if (!stats.hasData) {
-            item { EmptyState() }
-            if (mangaStats != null && mangaStats!!.hasData) {
+            item {
+                StatsEmptyState(
+                    allSessionsExcluded = stats.allSessionsExcluded,
+                    hasMangaStats = mangaStats?.hasData == true,
+                    action = if (stats.allSessionsExcluded) onOpenExclusions else onOpenLibrary,
+                )
+            }
+            if (mangaStats?.hasData == true) {
                 item {
                     Spacer(Modifier.height(FolioTokens.spaceMovement))
-                    StatsOpenSection { MangaStatsSection(mangaStats!!, stats.mostReadManga) }
+                    StatsOpenSection { MangaStatsSection(mangaStats, stats.mostReadManga) }
                 }
             }
             return@StatsPage
@@ -293,34 +299,32 @@ internal fun StatisticsContent(
             Spacer(Modifier.height(FolioTokens.spaceBeat))
         }
         item(key = "stats-week") {
-            StatsReveal(listState, "stats-week") { StatsOpenSection { WeekChart(stats.week) } }
+            StatsOpenSection { WeekChart(stats.week) }
             Spacer(Modifier.height(FolioTokens.spaceMovement))
         }
         item(key = "stats-ledger") {
-            StatsReveal(listState, "stats-ledger") { StatsOpenSection {
+            StatsOpenSection {
                 FolioRule()
                 Spacer(Modifier.height(FolioTokens.space3))
                 HeadlineRow(stats)
-            } }
-            Spacer(Modifier.height(FolioTokens.spaceMovement))
-        }
-        item(key = "stats-year") {
-            StatsReveal(listState, "stats-year") {
-                ActivityHeatmap(stats.heatmap, stats.heatmapBooks, stats.heatmapManga)
             }
             Spacer(Modifier.height(FolioTokens.spaceMovement))
         }
+        item(key = "stats-year") {
+            ActivityHeatmap(stats.heatmap, stats.heatmapBooks, stats.heatmapManga)
+            Spacer(Modifier.height(FolioTokens.spaceMovement))
+        }
         if (stats.currentlyReading.isNotEmpty()) item(key = "stats-forecast") {
-            StatsReveal(listState, "stats-forecast") { StatsOpenSection {
+            StatsOpenSection {
                 FinishPredictionsCard(stats.currentlyReading.take(5), onBookClick)
-            } }
+            }
             Spacer(Modifier.height(FolioTokens.spaceBeat))
         }
         val allocation = stats.readingTime.ifEmpty { stats.topBooks.map {
             ReadingTimeEntry(it.id, it.title, it.author, it.coverPath, it.minutes)
         } }
         if (allocation.isNotEmpty()) item(key = "stats-allocation") {
-            StatsReveal(listState, "stats-allocation") { StatsOpenSection {
+            StatsOpenSection {
                 WhereYourTimeWentCard(
                     books = allocation,
                     everythingElseMinutes = readingTimeRemainder(allocation, stats.readingTimeTotalMinutes),
@@ -328,29 +332,25 @@ internal fun StatisticsContent(
                     librarySize = stats.readingLibrarySize.takeIf { it > 0 } ?: stats.librarySize,
                     onBookClick = onBookClick, onMangaClick = onMangaClick, mangaBackend = mangaBackend,
                 )
-            } }
+            }
             Spacer(Modifier.height(FolioTokens.spaceBeat))
         }
         if (stats.genres.isNotEmpty()) item(key = "stats-genres") {
-            StatsReveal(listState, "stats-genres") { StatsOpenSection { GenresCard(stats.genres) } }
+            StatsOpenSection { GenresCard(stats.genres) }
             Spacer(Modifier.height(FolioTokens.spaceMovement))
         }
         item(key = "stats-patterns") {
-            StatsReveal(listState, "stats-patterns") {
-                StatsGlassCard(accent = FolioTheme.colors.accentDiscovery, instrument = true) {
-                    PatternsCard(stats, mangaStats)
-                }
+            StatsGlassCard(accent = FolioTheme.colors.accentDiscovery, instrument = true) {
+                PatternsCard(stats, mangaStats)
             }
             Spacer(Modifier.height(FolioTokens.spaceBeat))
         }
         if (recentQuotes.isNotEmpty()) item(key = "stats-passages") {
-            StatsReveal(listState, "stats-passages") { StatsOpenSection {
-                FloatingQuotesCard(recentQuotes, onOpenQuote)
-            } }
+            StatsOpenSection { FloatingQuotesCard(recentQuotes, onOpenQuote) }
             Spacer(Modifier.height(FolioTokens.spaceMovement))
         }
         if (mangaStats?.hasData == true) item(key = "stats-manga") {
-            StatsReveal(listState, "stats-manga") { StatsOpenSection { MangaStatsSection(mangaStats, stats.mostReadManga) } }
+            StatsOpenSection { MangaStatsSection(mangaStats, stats.mostReadManga) }
             Spacer(Modifier.height(FolioTokens.spaceMovement))
         }
     }
@@ -388,12 +388,6 @@ internal fun StatsExclusionsNotice(onOpenExclusions: () -> Unit) {
 @Composable
 internal fun StatsOpenSection(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = FolioTokens.gutter), content = content)
-}
-
-/** The same scroll-coupled arrival as Home; no idle animation or per-frame composition. */
-@Composable
-private fun StatsReveal(state: LazyListState, key: String, content: @Composable () -> Unit) {
-    com.folio.reader.ui.home.ReadingDeskSection(state, key, true, LocalFolioBarInset.current, content)
 }
 
 /** A bound ledger and a rounded instrument share glass chemistry, but have different silhouettes. */
@@ -659,14 +653,23 @@ private fun GoalEditDialog(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun EmptyState() {
-    FolioSectionCard(title = "Nothing measured yet") {
+private fun StatsEmptyState(allSessionsExcluded: Boolean, hasMangaStats: Boolean, action: (() -> Unit)?) {
+    FolioSectionCard(title = when {
+        allSessionsExcluded -> "All reading sessions are excluded"
+        hasMangaStats -> "No timed reading sessions yet"
+        else -> "No reading sessions yet"
+    }) {
         Text(
-            text = "Folio counts reading time per session and syncs that history to your " +
-                "account, so these figures cover every device you read on. Open a book and " +
-                "the numbers appear here.",
+            text = if (allSessionsExcluded) {
+                "Your reading history is still saved. Change your exclusions to count these sessions again."
+            } else {
+                "Read a book or a comic chapter to start seeing reading time here."
+            },
             style = FolioTheme.typography.bodyMedium,
             color = FolioTheme.colors.onSurfaceVariant
         )
+        if (action != null) TextButton(onClick = action) {
+            Text(if (allSessionsExcluded) "Review exclusions" else "Open Library")
+        }
     }
 }

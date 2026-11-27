@@ -17,7 +17,10 @@ private val settingsJson = Json { ignoreUnknownKeys = true }
  * path additionally performs read + transform + write on one connection so it
  * is atomic against every other local writer.
  */
-class JdbcSettingsRepository(private val db: Database) : SettingsRepository {
+class JdbcSettingsRepository(
+    private val db: Database,
+    private val newInstallDefaults: ReaderSettings = ReaderSettings(),
+) : SettingsRepository {
     override fun observeReadingExperience() = db.settingsDataRevision.map { getGlobalSettings().readingExperience }.distinctUntilChanged()
     companion object {
         private const val KEY_GLOBAL = "global_reader_settings"
@@ -25,9 +28,7 @@ class JdbcSettingsRepository(private val db: Database) : SettingsRepository {
     }
 
     override suspend fun getGlobalSettings(): ReaderSettings =
-        db.getSettings(KEY_GLOBAL)?.let {
-            runCatching { settingsJson.decodeFromString(ReaderSettings.serializer(), it).migrateMaterialBackground() }.getOrNull()
-        } ?: ReaderSettings()
+        decodeGlobal(db.getSettings(KEY_GLOBAL))
 
     override suspend fun saveGlobalSettings(settings: ReaderSettings, emitSyncEvent: Boolean) {
         val encoded = settingsJson.encodeToString(ReaderSettings.serializer(), settings.migrateMaterialBackground())
@@ -59,12 +60,19 @@ class JdbcSettingsRepository(private val db: Database) : SettingsRepository {
         merged
     }
 
-    private fun readGlobal(conn: Connection): ReaderSettings =
+    private fun readGlobal(conn: Connection): ReaderSettings = decodeGlobal(
         conn.prepareStatement("SELECT value FROM settings WHERE key = ?").use { stmt ->
             stmt.setString(1, KEY_GLOBAL)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.getString("value") else null }
-        }?.let { runCatching { settingsJson.decodeFromString(ReaderSettings.serializer(), it).migrateMaterialBackground() }.getOrNull() }
-            ?: ReaderSettings()
+        },
+    )
+
+    private fun decodeGlobal(value: String?): ReaderSettings {
+        if (value == null) return newInstallDefaults
+        // Omitted fields in existing rows still use their serialized defaults.
+        return runCatching { settingsJson.decodeFromString(ReaderSettings.serializer(), value).migrateMaterialBackground() }
+            .getOrDefault(ReaderSettings())
+    }
 
     override suspend fun getBookSettings(bookId: String): BookReaderSettings? =
         db.getSettings(keyForBook(bookId))?.let {

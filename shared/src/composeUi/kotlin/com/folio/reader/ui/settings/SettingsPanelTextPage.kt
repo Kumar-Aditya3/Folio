@@ -69,7 +69,7 @@ fun TextAndPageSettingsPanel(
         // ownership it is. The preview above shows the effect immediately.
         Text(
             "How prose pages are set: the typeface, spacing, measure and alignment " +
-                "a book is given the first time you open it. Manga is images, so none " +
+                "a book is given the first time you open it. Comic pages are images, so none " +
                 "of this applies there.",
             style = FolioTheme.typography.bodySmall,
             color = colors.onSurfaceVariant

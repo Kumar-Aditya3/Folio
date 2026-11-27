@@ -32,7 +32,8 @@ class NarrationRenderTest {
         override val state = MutableStateFlow(if (playing) NarrationState(phase=NarrationPhase.Playing,
             bookId="fixture", title="The Secret Garden",chapterTitle="Chapter Four",passage="The path led through the garden, where the trees were beginning to turn gold.",
             position=ReadingPosition("fixture","device","chapter",0,""),followText=true) else NarrationState())
-        override fun download(wifiOnly:Boolean) = Unit
+        var requestedWifiOnly: Boolean? = null
+        override fun download(wifiOnly:Boolean) { requestedWifiOnly = wifiOnly }
         override fun cancelDownload() = Unit
         override fun removePack() = Unit
         override fun start(position:ReadingPosition) = Unit
@@ -44,6 +45,30 @@ class NarrationRenderTest {
         override fun setFollowText(follow:Boolean) = Unit
         override fun setSleepTimer(minutes:Int?,endOfChapter:Boolean) = Unit
         override fun visualActivity(bookId:String) = Unit
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)
+    @Test fun firstUseOffersTheSizedRecommendedDownloadBeforeOptionalModels() = SwingUtilities.invokeAndWait {
+        val controller = Preview(VoicePackPhase.NotInstalled, false, NarrationModel.Phonon31M)
+        val scene = ImageComposeScene(393, 852) {
+            FolioTheme.AppTheme(AppPalette.TEAL, motion = MotionPreferences(reduceMotion = ReduceMotionMode.REDUCED)) {
+                NarrationPanel(controller, position = null)
+            }
+        }
+        var frame = 0L
+        fun render() { repeat(8) { Snapshot.sendApplyNotifications(); scene.render(frame++ * 100_000_000L).close() } }
+        fun node(text: String) = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
+            .firstOrNull { it.config.getOrNull(SemanticsProperties.Text)?.any { label -> label.text == text } == true }
+        try {
+            render()
+            val download = assertNotNull(node("Download recommended English voice \u00B7 65.1 MB"))
+            assertTrue(node("Voice model") == null)
+            assertNotNull(download.config.getOrNull(SemanticsActions.OnClick)?.action).invoke()
+            assertTrue(controller.requestedWifiOnly == true)
+            assertNotNull(assertNotNull(node("Other voices (optional)")).config.getOrNull(SemanticsActions.OnClick)?.action).invoke()
+            render()
+            assertNotNull(node("Voice model"))
+        } finally { scene.close() }
     }
 
     @OptIn(ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)

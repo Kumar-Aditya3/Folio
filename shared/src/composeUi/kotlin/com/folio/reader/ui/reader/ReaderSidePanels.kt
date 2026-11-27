@@ -84,6 +84,7 @@ internal fun BoxScope.ReaderSidePanels(
     listenContent: (@Composable () -> Unit)? = null,
     searchFailure: String? = null,
     selectedSearchResult: SearchResult? = null,
+    onCommitHighlightNote: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
 ) {
     val active = when {
         showListen -> ReaderTool.Listen
@@ -122,7 +123,7 @@ internal fun BoxScope.ReaderSidePanels(
                 AnnotationsSidebar(bookmarks, highlights, notes, onDismiss = close,
                     onRemoveBookmark = onRemoveBookmark, onRemoveHighlight = onRemoveHighlight,
                     onRemoveNote = onRemoveNote, onSetHighlightNote = onSetHighlightNote,
-                    chapterLabel = chapterLabel, onJump = onJumpToAnnotation)
+                     chapterLabel = chapterLabel, onJump = onJumpToAnnotation, onCommitHighlightNote = onCommitHighlightNote)
             ReaderTool.Search -> ReaderSearchPanel(searchQuery, onSearchQueryChange, searchResults,
                 searching, currentChapterIndex, onSearchResultClick, close, failure = searchFailure,
                 selectedResult = selectedSearchResult)

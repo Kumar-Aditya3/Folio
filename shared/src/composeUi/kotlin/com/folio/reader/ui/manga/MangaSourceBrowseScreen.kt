@@ -90,6 +90,7 @@ fun SourceBrowseScreen(
     val state by viewModel.state.collectAsState()
     val filterTemplate by viewModel.filterTemplate.collectAsState()
     val libraryUrls by viewModel.libraryUrls.collectAsState()
+    val sourceLabel = mangaSourceLabel(viewModel.source.id, viewModel.source.name)
     var searchActive by remember { mutableStateOf(viewModel.state.value.query.isNotBlank()) }
     var searchQuery by remember { mutableStateOf(viewModel.state.value.query) }
     var showFilters by remember { mutableStateOf(false) }
@@ -234,7 +235,7 @@ fun SourceBrowseScreen(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = "Search ${viewModel.source.name}",
+                        placeholder = "Search $sourceLabel",
                         onSubmit = submitSearch,
                     )
                 }
@@ -280,7 +281,7 @@ fun SourceBrowseScreen(
         }
 
         FolioTopBar(
-            title = viewModel.source.name,
+            title = sourceLabel,
             collapse = headerState.collapse,
             modifier = Modifier.align(Alignment.TopCenter),
             bottomRule = false,

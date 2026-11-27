@@ -190,6 +190,8 @@ interface CollectionRepository {
     suspend fun getBookCollectionLinks(): Map<String, Set<String>> = emptyMap()
 
     suspend fun addBookToCollection(bookId: String, collectionId: String)
+    /** Adds every pair atomically without replacing memberships. Stale ids abort the batch. */
+    suspend fun addBooksToCollections(bookIds: Set<String>, collectionIds: Set<String>)
     suspend fun removeBookFromCollection(bookId: String, collectionId: String)
 
     /** Creates a collection with a fresh id and the next sort order. */

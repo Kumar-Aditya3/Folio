@@ -216,7 +216,7 @@ fun FeaturedMangaShelfEntry(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = manga.sourceName,
+                text = mangaSourceLabel(manga.sourceId, manga.sourceName),
                 style = FolioTheme.typography.bodySmall,
                 color = FolioTheme.colors.onSurfaceVariant,
                 maxLines = 1,
@@ -282,6 +282,7 @@ internal fun MangaGridItem(
     onRemove: () -> Unit,
     onMarkRead: (Boolean) -> Unit,
     onCategories: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val interaction = rememberFolioInteraction()
@@ -295,7 +296,7 @@ internal fun MangaGridItem(
     val accent = rememberCoverAccent(manga.coverPath, FolioTheme.colors.accentProgress)
     val haloStrength = rememberCoverHaloStrength(accent != FolioTheme.colors.accentProgress)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .folioPressable(interaction)
             .combinedClickable(
@@ -416,7 +417,7 @@ internal fun MangaGridItem(
                     .sharedTextOrNoop(FolioSharedKeys.mangaTitle(manga.id)),
             )
             Text(
-                text = manga.sourceName,
+                text = mangaSourceLabel(manga.sourceId, manga.sourceName),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = FolioTheme.typography.labelSmall,
@@ -489,7 +490,8 @@ internal fun MangaListItem(
                 .folioRightClick { if (!inSelectionMode) menuOpen = true },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.padding(start = 16.dp).width(32.dp).height(48.dp)) {
+            Box(modifier = Modifier.padding(start = com.folio.reader.ui.library.libraryBodyStartGutter(16.dp))
+                .width(32.dp).height(48.dp)) {
                 MangaCover(
                     backend = backend,
                     sourceId = manga.sourceId,
@@ -513,7 +515,7 @@ internal fun MangaListItem(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    listOf(manga.sourceName, statusLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                    listOf(mangaSourceLabel(manga.sourceId, manga.sourceName), statusLabel).filter { it.isNotBlank() }.joinToString(" · "),
                     style = FolioTheme.typography.bodySmall,
                     color = FolioTheme.colors.onSurfaceVariant,
                     maxLines = 1,
@@ -561,7 +563,8 @@ internal fun MangaListItem(
                         onLongClick = { if (inSelectionMode) onLongClick() else menuOpen = true },
                     )
                     .folioRightClick { if (!inSelectionMode) menuOpen = true }
-                    .padding(horizontal = FolioTokens.gutter, vertical = FolioTokens.space2),
+                    .padding(start = com.folio.reader.ui.library.libraryBodyStartGutter(FolioTokens.gutter), end = FolioTokens.gutter)
+                    .padding(vertical = FolioTokens.space2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -611,7 +614,7 @@ internal fun MangaListItem(
                         modifier = Modifier.sharedTextOrNoop(FolioSharedKeys.mangaTitle(manga.id)),
                     )
                     Text(
-                        listOf(manga.sourceName, statusLabel).filter { it.isNotBlank() }
+                        listOf(mangaSourceLabel(manga.sourceId, manga.sourceName), statusLabel).filter { it.isNotBlank() }
                             .joinToString(" · "),
                         style = FolioTheme.typography.bodySmall,
                         color = FolioTheme.colors.onSurfaceVariant,
@@ -645,7 +648,7 @@ internal fun MangaListItem(
                 )
             }
             com.folio.reader.ui.components.FolioRule(
-                modifier = Modifier.padding(horizontal = FolioTokens.gutter)
+                modifier = Modifier.padding(start = com.folio.reader.ui.library.libraryBodyStartGutter(FolioTokens.gutter), end = FolioTokens.gutter)
             )
         }
     }

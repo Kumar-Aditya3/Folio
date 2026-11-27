@@ -91,6 +91,23 @@ class FolioFieldKindTest {
     }
 
     @Test
+    fun plainOcclusionAndZeroIntensityNeverEnableTheAnimatedFallback() {
+        val dots = FolioFieldChoice.Animated(FolioFieldKind.DotOrbit)
+        for (shader in listOf(false, true)) {
+            assertEquals(FolioFieldLayer.Ramp, folioFieldLayer(FolioFieldChoice.Plain, shader, true, 1f))
+            assertEquals(FolioFieldLayer.Ramp, folioFieldLayer(dots, shader, false, 1f))
+            assertEquals(FolioFieldLayer.Ramp, folioFieldLayer(dots, shader, true, 0f))
+        }
+        assertEquals(FolioFieldLayer.Fallback, folioFieldLayer(dots, false, true, .5f))
+        assertEquals(FolioFieldLayer.Field, folioFieldLayer(dots, true, true, .5f))
+        val paper = ThemePack.PAPER_INK.id
+        assertEquals(FolioFieldChoice.Plain, folioFieldChoiceFor(paper, emptyMap()))
+        assertEquals(dots, folioFieldChoiceFor(paper, mapOf(FOLIO_FIELD_GLOBAL_KEY to "DotOrbit")))
+        assertEquals(FolioFieldChoice.Plain, folioFieldChoiceFor(paper,
+            mapOf(FOLIO_FIELD_GLOBAL_KEY to "DotOrbit", paper to FOLIO_FIELD_PLAIN)))
+    }
+
+    @Test
     fun anUnknownTokenFallsThroughRatherThanBlankingTheField() {
         // A stale or malformed token must never resolve to "nothing": the reader gets the designed
         // default instead, exactly as the resolver has always insisted.

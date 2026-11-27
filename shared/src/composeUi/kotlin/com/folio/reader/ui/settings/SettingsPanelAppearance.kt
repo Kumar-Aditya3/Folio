@@ -1,12 +1,14 @@
 package com.folio.reader.ui.settings
 
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -32,12 +34,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -51,6 +57,8 @@ import com.folio.reader.ui.components.FOLIO_CHROME_GLASS
 import com.folio.reader.ui.components.FolioEdgeRole
 import com.folio.reader.ui.components.FolioEyebrow
 import com.folio.reader.ui.components.FolioSliderRow
+import com.folio.reader.ui.components.GlassTreatment
+import com.folio.reader.ui.components.LocalGlassRootCapabilities
 import com.folio.reader.ui.components.chromeBarFill
 import com.folio.reader.ui.components.chromeFill
 import com.folio.reader.ui.components.folioField
@@ -70,6 +78,7 @@ import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioSurfaceOpacity
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
+import com.folio.reader.ui.theme.LocalFolioAndroidAppearance
 import com.folio.reader.ui.theme.atmosphere
 import com.folio.reader.ui.theme.customAppThemeFrom
 import com.folio.reader.ui.theme.readerVeilAlpha
@@ -478,10 +487,7 @@ private fun Modifier.focusRing(
  * over the app's own page (taste), while reader chrome sits over a page being read
  * (legibility). One global "transparency" slider would force the same answer to both.
  *
- * The masthead and the nav capsule used to be two of those knobs and are now one: they are
- * the same surface at opposite ends of the window (see
- * [com.folio.reader.ui.components.FolioChromeMaterial]), so a second slider could only ever
- * make one end of a single material disagree with the other.
+ * The masthead and navigation share a density control, even when only navigation uses optical glass.
  */
 @Composable
 fun TransparencySettingsPanel(
@@ -490,24 +496,37 @@ fun TransparencySettingsPanel(
     showWidgetControls: Boolean = false,
 ) {
     val colors = FolioTheme.colors
+    val android = LocalFolioAndroidAppearance.current
+    var fineTune by rememberSaveable { mutableStateOf(false) }
     var focus by remember { mutableStateOf(MockupFocus.NONE) }
-    val appColors = resolveAppColors(settings)
-    val opacity = FolioSurfaceOpacity(
-        topBar = settings.topBarOpacity,
-        navBar = settings.navBarOpacity,
-        panel = settings.panelOpacity,
-        readerChrome = settings.readerChromeOpacity,
-    )
 
     Column(verticalArrangement = Arrangement.spacedBy(FolioTokens.spaceBeat)) {
         GlassTreatmentPicker(settings, onSettingsChange)
-        AppearanceMockup(
-            colors = appColors.first,
-            isDark = appColors.second,
-            opacity = opacity,
-            readerTheme = settings.customTheme ?: Theme.getPreset(settings.themeId),
-            focus = focus,
-        )
+        if (android) {
+            MotionPolicyPicker(settings, onSettingsChange)
+            Text("Material sample", style = FolioTheme.typography.titleSmall)
+            MaterialTreatmentSpecimen(settings)
+            Text("The same panel and navigation control under each treatment.",
+                style = FolioTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            if (settings.liquidGlassEffects && LocalGlassRootCapabilities.current?.blur == false) {
+                Text("This device uses painted surfaces instead of backdrop glass.",
+                    style = FolioTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            TextButton(onClick = { fineTune = !fineTune }) {
+                Text(if (fineTune) "Hide appearance adjustments" else "Fine-tune opacity and color")
+            }
+        }
+        if (android && !fineTune) return@Column
+        if (!android) {
+            val (appColors, dark) = resolveAppColors(settings)
+            AppearanceMockup(
+                colors = appColors,
+                isDark = dark,
+                opacity = settings.surfaceOpacity(),
+                readerTheme = settings.customTheme ?: Theme.getPreset(settings.themeId),
+                focus = focus,
+            )
+        }
         Text(
             text = "Lower opacity lets the room show through. At 100%, surfaces are solid.",
             style = FolioTheme.typography.bodySmall,
@@ -538,7 +557,7 @@ fun TransparencySettingsPanel(
             onChange = { onSettingsChange(settings.copy(panelOpacity = it)) },
         )
         Text(
-            "Changes More, settings sections, statistics, Library heroes and reading actions. " +
+            "Changes app panels, cards and reading actions. " +
                 "100% makes these surfaces solid. Printed pages and quote paper stay matte.",
             style = FolioTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
@@ -551,7 +570,8 @@ fun TransparencySettingsPanel(
             onChange = { onSettingsChange(settings.copy(readerChromeOpacity = it)) },
         )
         Text(
-            text = "In-reader bars, the side rail and the reader's own sheets. 100% is " +
+            text = if (android) "Controls and sheets stay dense enough to read over a page. This slider adjusts the amount of page that can show through."
+            else "In-reader bars, the side rail and the reader's own sheets. 100% is " +
                 "fully solid. Sheets keep more body over book pages without blur; low values trade legibility " +
                 "for immersion.",
             style = FolioTheme.typography.bodySmall,
@@ -583,13 +603,13 @@ fun TransparencySettingsPanel(
                         // split the "App bars" slider exists to remove.
                         topBarOpacity = FOLIO_CHROME_GLASS,
                         navBarOpacity = FOLIO_CHROME_GLASS,
-                        panelOpacity = FolioSurfaceOpacity.PANEL_GLASS,
+                        panelOpacity = if (android) ReaderSettings().panelOpacity else FolioSurfaceOpacity.PANEL_GLASS,
                         readerChromeOpacity = 1f,
                         widgetOpacity = if (showWidgetControls) FOLIO_WIDGET_GLASS else settings.widgetOpacity,
                     )
                 )
             }
-        ) { Text("Reset to designed values") }
+        ) { Text("Reset opacity") }
 
         // The metallic-sheen slider. One scalar for the whole light response — every
         // specular rim, corner sheen, travelling glint, mirror band and the room's
@@ -617,7 +637,8 @@ fun TransparencySettingsPanel(
                 valueRange = 0f..FOLIO_METALLIC_SHEEN_FULL,
             )
             Text(
-                text = "How strongly every surface catches the light — the metallic " +
+                text = if (android) "Adjusts the rim on supported glass and the room light on animated backgrounds."
+                else "How strongly every surface catches the light — the metallic " +
                     "glow on tabs, cards, plates, bars and the reading page, and the " +
                     "room's corner lamp. Full is the current look; lower it to soften " +
                     "the shine everywhere at once. Shadows and depth are not affected.",
@@ -738,34 +759,48 @@ private fun OpacityRow(
 /** One choice expresses the treatment; stored flags retain compatibility with existing installs. */
 @Composable
 internal fun GlassTreatmentPicker(settings: ReaderSettings, onSettingsChange: (ReaderSettings) -> Unit) {
-    val selected = when {
-        !settings.liquidGlassEffects -> 2
-        settings.minimalLiquidGlass -> 1
-        else -> 0
-    }
-    val labels = listOf("Full", "Minimal", "Off")
+    val android = LocalFolioAndroidAppearance.current
+    val treatment = GlassTreatment.from(settings.liquidGlassEffects, settings.minimalLiquidGlass)
+    val order = if (android) GlassTreatment.entries else listOf(GlassTreatment.Full, GlassTreatment.ControlsOnly, GlassTreatment.Matte)
+    val labels = if (android) order.map { it.label } else listOf("Full", "Minimal", "Off")
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        FolioEyebrow("Glass treatment", accent = FolioTheme.colors.primary)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            labels.forEachIndexed { index, label ->
-                Row(Modifier.weight(1f).clip(FolioShapes.inset)
-                    .folioSettingsChoice(index == selected, FolioShapes.inset)
-                    .selectable(selected = index == selected, role = androidx.compose.ui.semantics.Role.RadioButton,
-                        onClick = { onSettingsChange(settings.copy(liquidGlassEffects = index != 2,
-                            minimalLiquidGlass = index == 1)) })
-                    .heightIn(min = 48.dp).padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center) {
-                    Text(label, style = FolioTheme.typography.labelLarge,
-                        color = if (index == selected) FolioTheme.colors.primary else FolioTheme.colors.onSurfaceVariant)
-                }
+        FolioEyebrow(if (android) "Material treatment" else "Glass treatment", accent = FolioTheme.colors.primary)
+        AppearanceChoices(labels, order.indexOf(treatment)) { index ->
+            val next = order[index]
+            if (next != treatment) onSettingsChange(settings.copy(
+                liquidGlassEffects = next != GlassTreatment.Matte,
+                minimalLiquidGlass = next == GlassTreatment.ControlsOnly,
+            ))
+        }
+        Text(when (treatment) {
+            GlassTreatment.Full -> if (android) "Softly frosted panels, with optical glass on navigation and comic or PDF scrubbers."
+                else "Softly frosted panels, with optical glass on floating controls."
+            GlassTreatment.ControlsOnly -> if (android) "Glass on navigation and the comic or PDF scrubber. Pages, cards and forms stay matte."
+                else "Quiet paper panels. Glass stays on floating bars, menus and sheets."
+            GlassTreatment.Matte -> "Painted surfaces. No backdrop blur or refraction."
+        }, style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun AppearanceChoices(labels: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+        val stacked = maxWidth < (labels.size * 90 * fontScale).dp || fontScale > 1.4f
+        val choice: @Composable (Modifier, Int) -> Unit = { modifier, index ->
+            val selected = index == selectedIndex
+            Box(modifier.folioSettingsChoice(selected, FolioShapes.inset)
+                .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(index) })
+                .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                Text(labels[index], style = FolioTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                    color = if (selected) FolioTheme.colors.onSurface else FolioTheme.colors.onSurfaceVariant)
             }
         }
-        Text(when (selected) {
-            0 -> "Softly frosted panels, with optical glass on floating controls."
-            1 -> "Quiet paper panels. Glass stays on floating bars, menus and sheets."
-            else -> "Painted surfaces with soft edges. No blur or refraction."
-        }, style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+        if (stacked) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            labels.indices.forEach { choice(Modifier.fillMaxWidth(), it) }
+        } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            labels.indices.forEach { choice(Modifier.weight(1f), it) }
+        }
     }
 }
 
@@ -891,8 +926,10 @@ fun CustomThemeSettingsPanel(
         )
 
         FolioEyebrow("Start from a pack", accent = colors.primary)
+        val palettes = if (LocalFolioAndroidAppearance.current) AppPalette.entries
+            else AppPalette.entries.filter { it != AppPalette.PAPER_INK && it != AppPalette.PAPER_INK_NIGHT }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(AppPalette.entries) { palette ->
+            items(palettes) { palette ->
                 SeedChip(
                     palette = palette,
                     onClick = {

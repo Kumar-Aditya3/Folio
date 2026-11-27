@@ -31,27 +31,63 @@ import kotlin.math.roundToInt
 @Composable
 internal fun MaterialStudioSettings(settings: ReaderSettings, onSettingsChange: (ReaderSettings) -> Unit) {
     val prefs = settings.materials.normalized()
-    fun edit(change: (MaterialPreferences) -> MaterialPreferences) = onSettingsChange(settings.copy(materials =
-        change(prefs).copy(background = MaterialBackground.EXISTING, animationSettingsVersion = 1)))
+    val android = LocalFolioAndroidAppearance.current
+    var compareOriginal by rememberSaveable { mutableStateOf(false) }
+    var undoMaterial by remember { mutableStateOf<MaterialPreferences?>(null) }
+    val capabilities = LocalGlassRootCapabilities.current ?: LocalGlassCapabilities.current
+    fun edit(change: (MaterialPreferences) -> MaterialPreferences) {
+        compareOriginal = false
+        val next = change(prefs).copy(background = MaterialBackground.EXISTING, animationSettingsVersion = 1)
+        if (next != prefs) {
+            if (android) undoMaterial = prefs
+            onSettingsChange(settings.copy(materials = next))
+        }
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().toggleable(prefs.enabled, role = Role.Switch,
             onValueChange = { edit { old -> old.copy(enabled = it) } }).padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Optical materials", style = FolioTheme.typography.titleMedium)
-                Text("Glass finishes, cover reflections, precise shapes and coordinated light.",
+                Text(if (android) "Customize the finish of supported glass controls." else
+                    "Glass finishes, cover reflections, precise shapes and coordinated light.",
                     style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
             }
             Spacer(Modifier.width(12.dp))
             Switch(prefs.enabled, onCheckedChange = null)
         }
+        if (android) undoMaterial?.let { prior ->
+            TextButton(onClick = {
+                undoMaterial = null
+                compareOriginal = false
+                onSettingsChange(settings.copy(materials = prior))
+            }) { Text("Undo material change") }
+        }
         if (prefs.enabled) {
-            Text("Appearance workbench", style = FolioTheme.typography.titleSmall)
-            MaterialStudioPreview(settings)
+            if (android) {
+                AppearanceChoices(listOf("My finish", "Original"), if (compareOriginal) 1 else 0) {
+                    compareOriginal = it == 1
+                }
+                MaterialTreatmentSpecimen(settings, prefs.copy(enabled = !compareOriginal))
+            } else {
+                Text("Appearance workbench", style = FolioTheme.typography.titleSmall)
+                MaterialStudioPreview(settings)
+            }
             Text("Material finish", style = FolioTheme.typography.bodyLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MaterialFinish.entries.forEach { finish -> FilterChip(prefs.finish == finish,
-                    onClick = { edit { it.recipe(finish) } }, label = { Text(finish.label) }) }
+                    onClick = {
+                        if (prefs.finish != finish) {
+                            edit { it.recipe(finish) }
+                        }
+                    }, label = { Text(finish.label) }) }
+            }
+            val preset = prefs.recipe(prefs.finish)
+            if (android && (preset.color != prefs.color || preset.clarity != prefs.clarity || preset.depth != prefs.depth)) {
+                Text("Custom sliders", style = FolioTheme.typography.labelMedium, color = FolioTheme.colors.onSurfaceVariant)
+                TextButton(onClick = { edit { it.recipe(it.finish) } }) {
+                    Text("Use this finish's default sliders")
+                }
             }
             Text("Glass dye", style = FolioTheme.typography.bodyLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -63,12 +99,55 @@ internal fun MaterialStudioSettings(settings: ReaderSettings, onSettingsChange: 
                 style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
             MaterialStudioSlider("Glass clarity", "Diffused", "Clear", prefs.clarity) { edit { old -> old.copy(clarity = it) } }
             MaterialStudioSlider("Depth", "Flat", "Dimensional", prefs.depth) { edit { old -> old.copy(depth = it) } }
-            Text("Choose every background in Settings → Animations. Motion and transparency preferences still apply. Turning Optical materials off keeps your chosen theme and animation.",
+            Text(if (android) "Background & animation is independent. Original is a comparison, not a reset."
+                else "Choose every background in Settings → Animations. Motion and transparency preferences still apply. Turning Optical materials off keeps your chosen theme and animation.",
                 style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
-            if (!settings.liquidGlassEffects) Text("Glass effects are switched off in Transparency. Shape and control refinements remain available.",
-                style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+            val availability = when {
+                !settings.liquidGlassEffects && android -> "Matte is active in Materials & motion. Your finish stays saved."
+                !settings.liquidGlassEffects -> "Glass effects are switched off in Transparency. Shape and control refinements remain available."
+                android && !capabilities.blur -> "This device uses painted controls instead of backdrop glass. Your finish stays saved."
+                else -> null
+            }
+            if (availability != null) Text(availability, style = FolioTheme.typography.bodySmall,
+                color = FolioTheme.colors.onSurfaceVariant)
         }
         FolioRule()
+    }
+}
+
+/** The same actual matte/frosted panel and navigational glass against a fixed source. */
+@Composable
+internal fun MaterialTreatmentSpecimen(settings: ReaderSettings, materials: MaterialPreferences = settings.materials) {
+    val caps = LocalGlassRootCapabilities.current ?: LocalGlassCapabilities.current
+    val (colors, dark) = resolveAppColors(settings)
+    FolioTheme.AppTheme(AppPalette.byId(settings.appThemeId), FontTheme.byId(settings.fontThemeId), colors, dark,
+        opacity = settings.surfaceOpacity(), vibrancy = FolioVibrancy(settings.vibrancy),
+        daylight = FolioDaylight.Neutral, sheen = FolioSheen(settings.metallicSheen),
+        motion = settings.motion, materials = materials) {
+        FolioGlassRoot(if (settings.liquidGlassEffects) caps else GlassCapabilities.None, inFlowGlass = !settings.minimalLiquidGlass) {
+            val roles = FolioTheme.elements
+            val shape = RoundedCornerShape(17.dp)
+            val chrome = rememberFolioChromeMaterial()
+            val navFill = chrome.plane.copy(alpha = FolioTheme.surfaceOpacity.chromeFill(glassBlurred()))
+            Box(Modifier.fillMaxWidth().clip(shape).background(FolioTheme.colors.background)) {
+                Row(Modifier.matchParentSize().folioBackdropSource()) {
+                    Box(Modifier.weight(.58f).fillMaxHeight().background(roles.paper))
+                    MaterialSampleCover(false, Modifier.weight(.42f).fillMaxHeight(), compact = true)
+                }
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FolioGlassPanel(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text("The reading room", style = FolioTheme.typography.titleSmall, color = roles.ink)
+                        Text("Reference panel", style = FolioTheme.typography.bodySmall, color = roles.mutedInk)
+                    }
+                    Row(Modifier.align(Alignment.CenterHorizontally).widthIn(min = 132.dp).heightIn(min = 44.dp)
+                        .folioNavigationGlass(shape, navFill, suppressBlur = false).padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(4.dp, 16.dp).background(roles.actionInk, RoundedCornerShape(2.dp)))
+                        Text("Library", style = FolioTheme.typography.labelLarge, color = roles.ink)
+                    }
+                }
+            }
+        }
     }
 }
 

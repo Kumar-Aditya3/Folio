@@ -4,6 +4,8 @@ package com.folio.reader.ui.components
 
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
 import com.folio.reader.ui.theme.LocalMaterialPreferences
 import com.folio.reader.ui.theme.studioGlassFinish
@@ -22,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.unit.Dp
 import com.folio.reader.ui.theme.FolioTokens
+import com.folio.reader.ui.theme.LocalFolioAndroidAppearance
 import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeInput
@@ -73,6 +76,20 @@ data class GlassCapabilities(
 }
 
 val LocalGlassCapabilities = compositionLocalOf { GlassCapabilities.None }
+
+internal val LocalGlassRootCapabilities = compositionLocalOf<GlassCapabilities?> { null }
+
+internal enum class GlassTreatment(val label: String) {
+    Matte("Matte"), ControlsOnly("Controls only"), Full("Full");
+
+    companion object {
+        fun from(enabled: Boolean, minimal: Boolean): GlassTreatment = when {
+            !enabled -> Matte
+            minimal -> ControlsOnly
+            else -> Full
+        }
+    }
+}
 
 /**
  * The pure resolver behind the ladder's first column. Android calls it at the
@@ -223,7 +240,8 @@ internal fun FolioGlassScene(moving: Boolean, content: @Composable () -> Unit) {
 /** A local artwork source for the reading dock, separate from the page it lives inside. */
 @Composable
 internal fun FolioArtworkGlassScene(moving: Boolean, content: @Composable () -> Unit) {
-    androidx.compose.runtime.CompositionLocalProvider(LocalGlassBackdrop provides rememberGlassBackdrop()) {
+    val backdrop = if (!LocalFolioAndroidAppearance.current || LocalGlassCapabilities.current.blur) rememberGlassBackdrop() else null
+    androidx.compose.runtime.CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
         FolioGlassScene(moving, content)
     }
 }
@@ -235,7 +253,8 @@ internal fun Modifier.folioReadingDockGlass(shape: RoundedCornerShape, accent: C
     val backdrop = LocalGlassBackdrop.current
     val colors = com.folio.reader.ui.theme.FolioTheme.colors
     val elements = com.folio.reader.ui.theme.FolioTheme.elements
-    val canBlur = caps.blur && LocalGlassInFlowGlass.current && backdrop != null
+    val android = LocalFolioAndroidAppearance.current
+    val canBlur = caps.blur && LocalGlassInFlowGlass.current && backdrop != null && LocalFolioSurfaceDepth.current == 0
     val fill = com.folio.reader.ui.theme.FolioTheme.surfaceOpacity.panelKnobScale(if (canBlur) .38f else .94f)
     val sheen = com.folio.reader.ui.theme.folioSheenGain()
     val lamp = com.folio.reader.ui.theme.LocalFolioLight.current ?: com.folio.reader.ui.theme.FolioLight.Default
@@ -249,9 +268,13 @@ internal fun Modifier.folioReadingDockGlass(shape: RoundedCornerShape, accent: C
             backdropAlpha = .84f,
             inputScale = FolioGlassCost.control,
             lightGain = .7f * sheen,
+            interactionLighting = !android,
         )
     } else clip(shape).drawWithCache {
         onDrawBehind { drawRect(elements.selection.copy(alpha = fill)) }
+    }
+    if (android) {
+        return if (canBlur && fill < .999f) base else base.border(.75.dp, accent.copy(alpha = .19f), shape)
     }
     return Modifier.studioGlassShadow(shape).then(base)
         .then(if (!canBlur || fill >= .999f) Modifier.studioGlassFinish(shape, elements.selection) else Modifier)
@@ -289,7 +312,9 @@ internal fun Modifier.folioDataGlass(shape: Shape = com.folio.reader.ui.theme.re
     val embedded = LocalFolioSurfaceDepth.current > 0
     val clipped = if (clipEnabled) Modifier.clip(shape) else Modifier
     // A solid preference needs no capture. A scrolling data card never pays for lens refraction.
-    val blurred = if (!embedded && blurEnabled && caps.blur && (overlay || LocalGlassInFlowGlass.current) && backdrop != null && plane.alpha < .999f) {
+    val android = LocalFolioAndroidAppearance.current
+    val useGlass = LocalGlassInFlowGlass.current || (overlay && !android)
+    val blurred = if (!embedded && blurEnabled && caps.blur && useGlass && backdrop != null && plane.alpha < .999f) {
         clipped.folioGlassEffect(backdrop, backgroundColor = Color.Transparent,
             // Fade only the captured backdrop, not the content. With the tint above it,
             // uncaptured page transmission is (1 - plane.alpha)^2 rather than zero.
@@ -297,7 +322,7 @@ internal fun Modifier.folioDataGlass(shape: Shape = com.folio.reader.ui.theme.re
             blurRadius = com.folio.reader.ui.theme.opticalRecipe(com.folio.reader.ui.theme.OpticalProfile.PANEL, LocalMaterialPreferences.current).diffusion.dp,
             inputScale = FolioGlassCost.resolve(FolioGlassCost.pane, caps))
     } else clipped
-    return then(blurred).drawWithCache {
+    val surface = then(blurred).drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val rim = if (embedded) .6f else 1f
         val edge = Brush.verticalGradient(listOf(ink.copy(alpha = .13f * rim), ink.copy(alpha = .035f * rim)))
@@ -305,18 +330,25 @@ internal fun Modifier.folioDataGlass(shape: Shape = com.folio.reader.ui.theme.re
             drawOutline(outline, plane)
             if (drawRim) drawOutline(outline, edge, style = Stroke(.75.dp.toPx()))
         }
-    }.folioMaterialFinish(shape)
+    }
+    return if (android) surface else surface.folioMaterialFinish(shape)
 }
 
-/** Reader instruments: optical diffusion, one etched edge, no grain, ribs, bevel or cast shadow.
- * Native book pages cannot be sampled; their caller suppresses the backdrop, so the same material
- * resolves to an honest translucent plane. The user's reader opacity is never silently replaced.
- */
+/** Reader instruments: dense stock, with an optical edge only over Android's native image or PDF pages. */
 @Composable
-internal fun Modifier.folioReaderGlass(shape: Shape, fillAlpha: Float, blurEnabled: Boolean = true): Modifier {
+internal fun Modifier.folioReaderGlass(shape: Shape, fillAlpha: Float, blurEnabled: Boolean = true, pageOptics: Boolean = false): Modifier {
+    val elements = com.folio.reader.ui.theme.FolioTheme.elements
+    if (LocalFolioAndroidAppearance.current) {
+        val rounded = shape as? RoundedCornerShape
+        if (pageOptics && rounded != null && blurEnabled) {
+            return folioNavigationGlass(rounded, elements.chrome.copy(alpha = denseReaderFill(fillAlpha)),
+                suppressBlur = false, readerSourcesOnly = true)
+        }
+        return folioDataGlass(shape, fillAlpha = denseReaderFill(fillAlpha), blurEnabled = false, fillColor = elements.chrome)
+    }
     val backdrop = LocalGlassBackdrop.current
     val caps = LocalGlassCapabilities.current
-    val plane = com.folio.reader.ui.theme.FolioTheme.elements.chrome.copy(alpha = fillAlpha.coerceIn(0f, 1f))
+    val plane = elements.chrome.copy(alpha = fillAlpha.coerceIn(0f, 1f))
     val ink = com.folio.reader.ui.theme.FolioTheme.colors.onSurface
     val sheen = folioSheenGain().coerceIn(0f, 1f)
     val base = if (blurEnabled && caps.blur && backdrop != null && plane.alpha < .999f) {
@@ -338,6 +370,36 @@ internal fun Modifier.folioReaderGlass(shape: Shape, fillAlpha: Float, blurEnabl
     }.studioGlassFinish(shape, plane, reader = true)
 }
 
+/** Keep the entire adjustment range, but keep sharp page text from competing with control ink. */
+internal fun denseReaderFill(opacity: Float): Float =
+    if (opacity.isFinite()) .88f + .12f * opacity.coerceIn(0f, 1f) else 1f
+
+/** One real optical layer, or a painted control with a single etched edge. */
+@Composable
+internal fun Modifier.folioNavigationGlass(shape: RoundedCornerShape, fill: Color, suppressBlur: Boolean,
+    readerSourcesOnly: Boolean = false): Modifier {
+    val backdrop = LocalGlassBackdrop.current
+    val caps = if (readerSourcesOnly) LocalGlassRootCapabilities.current ?: LocalGlassCapabilities.current
+        else LocalGlassCapabilities.current
+    if (!suppressBlur && caps.blur && backdrop != null && fill.alpha < .999f) {
+        return clip(shape).folioGlassEffect(
+            backdrop = backdrop,
+            backgroundColor = fill.copy(alpha = 1f),
+            planeTint = fill,
+            shape = shape,
+            optical = true,
+            controlOptics = true,
+            readerSourcesOnly = readerSourcesOnly,
+            inputScale = FolioGlassCost.resolve(FolioGlassCost.control, caps),
+            lightGain = .60f * folioSheenGain(),
+            interactionLighting = false,
+        )
+    }
+    val edge = com.folio.reader.ui.theme.FolioTheme.colors.onSurface.copy(alpha = .17f)
+    val stock = fill.copy(alpha = .62f + .38f * fill.alpha.coerceIn(0f, 1f))
+    return clip(shape).background(stock, shape).border(.75.dp, edge, shape)
+}
+
 /**
  * The glass environment for an app root: the platform's capability verdict plus
  * the one backdrop registry everything blurs against. Hosts call this instead of
@@ -349,14 +411,33 @@ fun FolioGlassRoot(
     inFlowGlass: Boolean = true,
     content: @Composable () -> Unit,
 ) {
+    val android = LocalFolioAndroidAppearance.current
+    val occlusion = if (android) {
+        com.folio.reader.ui.theme.rememberFolioFieldOcclusion()
+    } else com.folio.reader.ui.theme.LocalFolioFieldOcclusion.current
+    val backdrop = if (!android || capabilities.blur) rememberGlassBackdrop() else null
     androidx.compose.runtime.CompositionLocalProvider(
         LocalGlassCapabilities provides capabilities,
-        LocalGlassBackdrop provides rememberGlassBackdrop(),
+        LocalGlassRootCapabilities provides capabilities,
+        LocalGlassBackdrop provides backdrop,
         LocalGlassInFlowGlass provides inFlowGlass,
+        com.folio.reader.ui.theme.LocalFolioFieldOcclusion provides occlusion,
         LocalGlassWorkload provides rememberGlassWorkload(),
     ) {
         content()
     }
+}
+
+/** Controls-only chrome can sample the destination without giving that destination its own glass. */
+@Composable
+fun FolioContentMaterial(keepNavigationBackdrop: Boolean, content: @Composable () -> Unit) {
+    val matteContent = LocalFolioAndroidAppearance.current && !LocalGlassInFlowGlass.current
+    val backdrop = if (!matteContent || keepNavigationBackdrop) LocalGlassBackdrop.current else null
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalGlassCapabilities provides if (matteContent) GlassCapabilities.None else LocalGlassCapabilities.current,
+        LocalGlassBackdrop provides backdrop,
+        content = content,
+    )
 }
 
 /**
@@ -441,8 +522,9 @@ private const val FOLIO_BACKDROP_KEY_ROOM = "folio.room"
  */
 @Composable
 fun Modifier.folioRoomSource(): Modifier {
-    val backdrop = LocalGlassBackdrop.current ?: return this
     if (!LocalGlassCapabilities.current.blur) return this
+    if (LocalFolioAndroidAppearance.current && !com.folio.reader.ui.theme.rememberFolioFieldVisible()) return this
+    val backdrop = LocalGlassBackdrop.current ?: return this
     return hazeSource(backdrop, zIndex = FOLIO_BACKDROP_Z_ROOM, key = FOLIO_BACKDROP_KEY_ROOM)
 }
 
@@ -491,8 +573,10 @@ internal val LocalBackdropExiting = compositionLocalOf { false }
  */
 @Composable
 fun Modifier.folioBackdropSource(): Modifier {
+    if (!LocalGlassCapabilities.current.blur &&
+        (!LocalFolioAndroidAppearance.current || LocalGlassRootCapabilities.current?.blur != true)
+    ) return this
     val backdrop = LocalGlassBackdrop.current ?: return this
-    if (!LocalGlassCapabilities.current.blur) return this
     // While a screen is *exiting* — the outgoing page of a tab morph or a push — stop feeding its
     // content to the shared blur backdrop. The floating masthead and the nav capsule both blur that
     // backdrop, and the effect composites every overlapping area, so an exiting Home's warm hero
@@ -559,6 +643,8 @@ fun Modifier.folioGlassEffect(
     backdropAlpha: Float = 1f,
     /** Reader glass may sample page content, never the app's unrelated room plane. */
     readerSourcesOnly: Boolean = false,
+    controlOptics: Boolean = false,
+    interactionLighting: Boolean = true,
 ): Modifier {
     val moving = LocalGlassWorkload.current.moving
     val quality = folioGlassQuality(inputScale, moving)
@@ -571,26 +657,32 @@ fun Modifier.folioGlassEffect(
             retention = HazeSourceRetention.ClearWhenUnavailable)
         else HazeInput.Sources(backdrop, retention = HazeSourceRetention.ClearWhenUnavailable)
     }
-    val motion = rememberMotionEnabled()
     val rounded = shape as? RoundedCornerShape
-    val roomLight = com.folio.reader.ui.theme.LocalFolioLight.current ?: com.folio.reader.ui.theme.FolioLight.Default
-    val lightAlignment = com.folio.reader.ui.theme.opticalLightAlignment(roomLight)
-    val materialPreferences = LocalMaterialPreferences.current
-    val materialEdgeTint = com.folio.reader.ui.theme.LocalMaterialEdgeTint.current
-    val materialDye = com.folio.reader.ui.theme.studioGlassPigment(com.folio.reader.ui.theme.FolioTheme.colors, materialPreferences)
-    val recipe = com.folio.reader.ui.theme.opticalRecipe(when {
-        backdropAlpha < 1f -> com.folio.reader.ui.theme.OpticalProfile.ARTWORK
-        inputScale > FolioGlassCost.pane -> com.folio.reader.ui.theme.OpticalProfile.CONTROL
-        else -> com.folio.reader.ui.theme.OpticalProfile.PANEL
-    }, materialPreferences)
     if (optical && rounded != null) {
-        val material = remember(rounded, backgroundColor, tint, bodyTint, planeTint, alpha, lightGain, recipe, lightAlignment, backdropAlpha, materialPreferences, materialDye, materialEdgeTint) {
+        val motion = rememberMotionEnabled() && !com.folio.reader.ui.theme.LocalMotion.current.reduced
+        val android = LocalFolioAndroidAppearance.current
+        val roomLight = com.folio.reader.ui.theme.LocalFolioLight.current ?: com.folio.reader.ui.theme.FolioLight.Default
+        val lightAlignment = com.folio.reader.ui.theme.opticalLightAlignment(roomLight)
+        val materialPreferences = LocalMaterialPreferences.current
+        val materialEdgeTint = com.folio.reader.ui.theme.LocalMaterialEdgeTint.current
+        val materialDye = com.folio.reader.ui.theme.studioGlassPigment(com.folio.reader.ui.theme.FolioTheme.colors, materialPreferences)
+        val recipe = com.folio.reader.ui.theme.opticalRecipe(when {
+            backdropAlpha < 1f -> com.folio.reader.ui.theme.OpticalProfile.ARTWORK
+            controlOptics || inputScale > FolioGlassCost.pane -> com.folio.reader.ui.theme.OpticalProfile.CONTROL
+            else -> com.folio.reader.ui.theme.OpticalProfile.PANEL
+        }, materialPreferences)
+        val material = remember(rounded, backgroundColor, tint, bodyTint, planeTint, lightGain, recipe, lightAlignment,
+            backdropAlpha, materialPreferences, materialDye, materialEdgeTint, android, interactionLighting) {
             GlassStyle.regular.then {
                 shape(rounded)
                 backgroundColor(backgroundColor)
                 val frost = if (tint.isSpecified) tint else Color.Transparent
                 val body = if (bodyTint.isSpecified) bodyTint else Color.Transparent
-                tint(if (planeTint.isSpecified) planeTint else frost.compositeOver(body))
+                val plane = if (planeTint.isSpecified) planeTint else frost.compositeOver(body)
+                tint(if (android && materialPreferences.enabled) {
+                    com.folio.reader.ui.theme.tintFill(plane, materialDye, .32f * materialPreferences.color)
+                        .copy(alpha = plane.alpha)
+                } else plane)
                 // Surfaces retain full diffusion. Clear decorative glass explicitly
                 // blends a lighter refraction with the room, without an opaque floor.
                 alpha(backdropAlpha.coerceIn(0f, 1f))
@@ -607,18 +699,25 @@ fun Modifier.folioGlassEffect(
                 // keep Regular's size-responsive diffusion behind their labels.
                 optics(refractionStrength = recipe.bend, refractionDisplacement = recipe.displacement.dp,
                     blurRadius = recipe.diffusion.dp, depth = recipe.depth, refractionDetailIntensity = 0f)
-                interactionLightRadiusFraction(0.85f)
-                hovered { lightingIntensity(0.72f) }
-                pressed { lightingIntensity(0.95f); refractionMultiplier(if (materialPreferences.enabled) 1.04f else 1.12f) }
+                if (interactionLighting) {
+                    interactionLightRadiusFraction(0.85f)
+                    hovered { lightingIntensity(0.72f) }
+                    pressed { lightingIntensity(0.95f); refractionMultiplier(if (materialPreferences.enabled) 1.04f else 1.12f) }
+                } else {
+                    hovered { lightingIntensity(0f) }
+                    pressed { lightingIntensity(0f); refractionMultiplier(1f) }
+                }
             }
         }
-        return hazeGlass(
+        val glass = hazeGlass(
             input = input,
             style = material,
             performanceMode = performance,
             interactionReducedMotionPolicy = if (motion) GlassReducedMotionPolicy.System else GlassReducedMotionPolicy.Reduced,
-        ).studioGlassFinish(rounded, if (planeTint.isSpecified) planeTint else backgroundColor,
-            reader = readerSourcesOnly)
+        )
+        return if (android) glass else glass.studioGlassFinish(
+            rounded, if (planeTint.isSpecified) planeTint else backgroundColor, reader = readerSourcesOnly,
+        )
     }
     val style = remember(backgroundColor, blurRadius, noiseFactor, alpha, progressive,
         progressiveEndIntensity, progressiveEndY, tint, bodyTint) {

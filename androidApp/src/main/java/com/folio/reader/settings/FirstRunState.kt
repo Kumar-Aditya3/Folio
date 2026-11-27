@@ -20,10 +20,11 @@ internal class FirstRunState(context: Context, preferenceName: String = "folio_s
         else preferences.edit().putBoolean("completed", true).apply()
     }
 
-    fun moveTo(next: FirstRunStep) {
-        step = next
-        preferences.edit().putInt("step", next.ordinal).apply()
+    fun showPreview(show: Boolean) {
+        step = if (show) FirstRunStep.Appearance else FirstRunStep.Welcome
+        preferences.edit().putInt("step", step.ordinal).apply()
     }
+
     fun finish() {
         preferences.edit().putBoolean("completed", true).putBoolean("introduced", true).apply()
         pending = false

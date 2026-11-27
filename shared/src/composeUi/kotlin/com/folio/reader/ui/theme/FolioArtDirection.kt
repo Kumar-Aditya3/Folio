@@ -198,7 +198,7 @@ internal fun FolioArtDirection.toFolioColors(): FolioColors {
         borderHighlight = Color(borderHighlight),
     )
 }
-/** Twelve paired families with contrasting foundation and interaction colors.
+/** Paired families with contrasting foundation and interaction colors.
  * Actions and selected navigation share one chromatic interaction accent per face.
  * That accent opposes the bar/foundation hue, as orange does against Afterprint's
  * Prussian blue and yellow against Blacklight's ultraviolet. Paper, reference,
@@ -206,6 +206,34 @@ internal fun FolioArtDirection.toFolioColors(): FolioColors {
  * Classic/Charcoal keep neutral foundations with colored oxblood/amber interaction.
  */
 internal val FOLIO_ART_DIRECTIONS: List<FolioArtDirection> = listOf(
+    FolioArtDirection(
+        id = "paper-ink", light = true,
+        backgroundBase = 0xFFF5F1E7, backgroundSecondary = 0xFFECE6D8, surface = 0xFFFBF8EF,
+        paperSurface = 0xFFFFFBF0, referenceSurface = 0xFFF0EBDF, chromeSurface = 0xFFF3F0E5,
+        surfaceElevated = 0xFFFFFCF5, primaryAccent = 0xFF315B46, secondaryAccent = 0xFF7C4C34,
+        tertiaryAccent = 0xFF41616B, warmAccent = 0xFF806025, guillochePrimary = 0xFF315B46,
+        guillocheSecondary = 0xFF7C4C34, guillocheHighlight = 0xFF41616B, glowPrimary = 0xFF315B46,
+        glowSecondary = 0xFF806025, progress = 0xFF315B46, progressTrack = 0xFFD9E1D1,
+        textPrimary = 0xFF222A23, textSecondary = 0xFF54594D, textTertiary = 0xFF686D5E,
+        border = 0xFFB8BBAC, borderHighlight = 0xFFFFFCF5, navigationSelected = 0xFF315B46,
+        navAccent = 0xFF315B46, mastheadAccent = 0xFF315B46, readerOverlayAccent = 0xFF315B46,
+        accentProgress = 0xFF315B46, accentStreak = 0xFF76561E, accentDiscovery = 0xFF41616B,
+        accentAnnotation = 0xFF793F57,
+    ),
+    FolioArtDirection(
+        id = "paper-ink", light = false,
+        backgroundBase = 0xFF111A16, backgroundSecondary = 0xFF17231C, surface = 0xFF1C2922,
+        paperSurface = 0xFF222B23, referenceSurface = 0xFF202C24, chromeSurface = 0xFF27362E,
+        surfaceElevated = 0xFF2C3B32, primaryAccent = 0xFF8CC6A3, secondaryAccent = 0xFFD6AC91,
+        tertiaryAccent = 0xFFA1C0C6, warmAccent = 0xFFD7BF85, guillochePrimary = 0xFF8CC6A3,
+        guillocheSecondary = 0xFFD6AC91, guillocheHighlight = 0xFFA1C0C6, glowPrimary = 0xFF8CC6A3,
+        glowSecondary = 0xFFD7BF85, progress = 0xFF8CC6A3, progressTrack = 0xFF35483C,
+        textPrimary = 0xFFF0EEE1, textSecondary = 0xFFC1C6B8, textTertiary = 0xFFA2AC9E,
+        border = 0xFF4B5C50, borderHighlight = 0xFF233128, navigationSelected = 0xFF8CC6A3,
+        navAccent = 0xFF8CC6A3, mastheadAccent = 0xFF8CC6A3, readerOverlayAccent = 0xFF8CC6A3,
+        accentProgress = 0xFF8CC6A3, accentStreak = 0xFFD7BF85, accentDiscovery = 0xFFA1C0C6,
+        accentAnnotation = 0xFFD8A6C3,
+    ),
     FolioArtDirection(
         id = "gallery", light = true,
         backgroundBase = 0xFFF1F2F0, backgroundSecondary = 0xFFE4E9ED, surface = 0xFFFDFDFD,

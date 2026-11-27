@@ -271,12 +271,15 @@ fun AnnotationsSidebar(
     onRemoveNote: (String) -> Unit,
     onSetHighlightNote: (highlightId: String, content: String) -> Unit = { _, _ -> },
     chapterLabel: (spineIndex: Int?, chapterId: String?) -> String = { spine, _ -> "Spine ${(spine ?: 0) + 1}" },
-    onJump: (kind: String, id: String) -> Unit = { _, _ -> }
+    onJump: (kind: String, id: String) -> Unit = { _, _ -> },
+    onCommitHighlightNote: ((String, String, (Boolean) -> Unit) -> Unit)? = null,
 ) {
     val experience = com.folio.reader.experience.LocalReaderExperience.current
     var noteDraftFor by remember { mutableStateOf<String?>(null) }
     var noteContent by rememberSaveable { mutableStateOf("") }
     var drafts by rememberSaveable { mutableStateOf(hashMapOf<String, String>()) }
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
     val noteById = notes.filter { !it.isDeleted }.associateBy { it.id }
     // Notes no highlight owns — everything made before notes lived on highlights.
     val orphanNotes = notes.filter { n -> !n.isDeleted && highlights.none { it.noteId == n.id } }
@@ -335,6 +338,7 @@ fun AnnotationsSidebar(
                         accentColor = Color(highlight.effectiveColor),
                         note = linked?.content,
                         onNote = {
+                            saveFailed = false
                             noteContent = drafts[highlight.id] ?: linked?.content.orEmpty()
                             noteDraftFor = highlight.id
                         },
@@ -386,16 +390,29 @@ fun AnnotationsSidebar(
             noteContent = noteContent,
             onNoteChange = { noteContent = it; drafts = HashMap(drafts).apply { put(highlightId, it) } },
             onSave = {
-                onSetHighlightNote(highlightId, noteContent.trim())
-                noteContent = ""
-                drafts = HashMap(drafts).apply { remove(highlightId) }
-                noteDraftFor = null
+                if (!saving) {
+                    saving = true
+                    saveFailed = false
+                    val finish: (Boolean) -> Unit = { saved ->
+                        saving = false
+                        saveFailed = !saved
+                        if (saved) {
+                            noteContent = ""
+                            drafts = HashMap(drafts).apply { remove(highlightId) }
+                            noteDraftFor = null
+                        }
+                    }
+                    if (onCommitHighlightNote != null) onCommitHighlightNote(highlightId, noteContent.trim(), finish)
+                    else { onSetHighlightNote(highlightId, noteContent.trim()); finish(true) }
+                }
             },
             onDismiss = { noteDraftFor = null },
             onCancel = { noteContent = ""; drafts = HashMap(drafts).apply { remove(highlightId) }; noteDraftFor = null },
             // Same key its row published, so the passage shown here is the one
             // that was tapped.
             morphKey = FolioSharedKeys.highlightToNote(highlightId),
+            saving = saving,
+            saveFailed = saveFailed,
         )
     }
 }

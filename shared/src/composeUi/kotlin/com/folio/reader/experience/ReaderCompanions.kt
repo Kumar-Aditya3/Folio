@@ -39,17 +39,17 @@ private data class ReminderDraft(val position: ReadingPosition, val chapter: Str
 }
 
 @Composable fun ReaderCompanionHost(session: ReaderExperienceSession, onFinish: () -> Unit,
-    reflection: ReflectionInvitation? = null, onSaveReflection: (String) -> Unit = {}, onDismissReflection: () -> Unit = {},
-    onOpenReturn: (ReadingReturnContext) -> Unit = {}) {
+     reflection: ReflectionInvitation? = null, onSaveReflection: (String) -> Unit = {}, onDismissReflection: () -> Unit = {},
+     onOpenReturn: (ReadingReturnContext) -> Unit = {}, returnInDialog: Boolean = true) {
     val env = session.environment
     var reminderDraft by remember(session) { mutableStateOf<ReminderDraft?>(null) }
     val reflectionDrafts = remember(session) { mutableStateMapOf<String, String>() }
     var recentNote by remember(session) { mutableStateOf<String?>(null) }
     LaunchedEffect(session.returnCard) {
-        val id = session.returnCard?.bookId
+         val id = session.returnCard?.bookId?.takeIf { returnInDialog }
         if (env != null && id != null) recentNote = env.notes.getNotesForBook(id).first().filterNot { it.isDeleted }.maxByOrNull { it.updatedAt }?.content
     }
-    session.returnCard?.let { context -> ExperienceDialog("Where I left off", { session.returnCard = null }) {
+     session.returnCard?.takeIf { returnInDialog }?.let { context -> ExperienceDialog("Where I left off", { session.returnCard = null }) {
         FolioPaperSheet {
             Text(context.chapter, style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface)
             if (context.excerpt.isNotBlank()) Text(context.excerpt, style = FolioTheme.typography.quote, color = FolioTheme.colors.onSurface)

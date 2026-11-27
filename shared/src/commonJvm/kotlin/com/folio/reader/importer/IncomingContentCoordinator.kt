@@ -61,6 +61,11 @@ class IncomingContentCoordinator(
         }.awaitAll()
     }
 
+    suspend fun importManyWithDetails(items: List<IncomingContent>): List<IncomingFileResult> =
+        items.zip(importMany(items)) { item, result ->
+            IncomingFileResult(item.filename?.takeIf(String::isNotBlank) ?: File(item.path).name, result)
+        }
+
     private fun mapFailure(error: Throwable): IncomingContentResult = when (error) {
         is kotlinx.coroutines.CancellationException -> throw error
         is UnsupportedContent -> IncomingContentResult.Unsupported(error.message ?: "Unsupported content")

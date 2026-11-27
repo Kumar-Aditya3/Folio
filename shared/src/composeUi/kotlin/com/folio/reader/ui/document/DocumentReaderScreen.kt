@@ -2,7 +2,10 @@
 
 package com.folio.reader.ui.document
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +13,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +55,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -73,7 +79,9 @@ import com.folio.reader.ui.reader.ReaderTool
 import com.folio.reader.ui.reader.ReaderNavigationPreview
 import com.folio.reader.ui.reader.readerWorkspaceLayout
 import com.folio.reader.ui.components.FolioSharedKeys
+import com.folio.reader.ui.components.decodeCoverImage
 import com.folio.reader.ui.components.folioBackdropSource
+import com.folio.reader.ui.components.folioReaderGlass
 import com.folio.reader.ui.components.folioSheetDragToDismiss
 import com.folio.reader.ui.components.pageFoxing
 import com.folio.reader.ui.components.sharedElementOrNoop
@@ -83,6 +91,7 @@ import com.folio.reader.ui.reader.readerIsland
 import com.folio.reader.ui.render.HtmlContentSurface
 import com.folio.reader.ui.theme.FolioShapes
 import com.folio.reader.ui.theme.FolioSoftShape
+import com.folio.reader.ui.theme.readerVeilAlpha
 import com.folio.reader.ui.theme.FolioTheme
 import com.folio.reader.ui.theme.FolioTokens
 import com.folio.reader.ui.theme.MotionKey
@@ -91,6 +100,9 @@ import com.folio.reader.ui.theme.rememberMotionAnimation
 import com.folio.reader.ui.theme.atmosphere
 import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DocumentReaderScreen(
@@ -122,7 +134,11 @@ fun DocumentReaderScreen(
      *
      * Only used while the document is still loading; see [DocumentThumbnail].
      */
-    morphDocumentId: String? = null
+    morphDocumentId: String? = null,
+    directFixedPageJumps: Boolean = false,
+    onLocateFile: (() -> Unit)? = null,
+    restoringFile: Boolean = false,
+    restoreError: String? = null,
 ) {
     val state by viewModel.state.collectAsState()
     com.folio.reader.tumble.PicaReadingContext(state.document?.title.orEmpty())
@@ -132,6 +148,25 @@ fun DocumentReaderScreen(
     var workspaceOrigin by remember(state.document?.id) { mutableStateOf<DocumentNavigationPoint?>(null) }
     val occludes = com.folio.reader.ui.render.htmlSurfaceOccludesOverlays()
     val isPdf = state.document?.format == com.folio.reader.model.DocumentFormat.PDF
+    // Import stores only a first-page thumbnail. Never open another renderer or
+    // show that image for a different page just to justify a preview step.
+    val thumbnailPath = state.document?.thumbnailPath?.takeIf { directFixedPageJumps && isPdf && it.isNotBlank() }
+    val firstPageThumbnail by produceState<ImageBitmap?>(null, thumbnailPath) {
+        value = null
+        value = thumbnailPath?.let { path ->
+            try {
+                withContext(Dispatchers.IO) {
+                    val file = File(path)
+                    if (file.isFile && file.length() > 0) decodeCoverImage(file.readBytes(), 360) else null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { null }
+        }
+    }
+    val fixedPageThumbnail: ((Int) -> ImageBitmap?)? = if (directFixedPageJumps && isPdf) {
+        { index -> firstPageThumbnail.takeIf { index == 0 } }
+    } else null
     fun openWorkspace(tool: ReaderTool) {
         if (state.loadState !is DocumentReaderLoadState.Ready) return
         if (workspaceOrigin == null) workspaceOrigin = state.navigationPoint()
@@ -226,7 +261,10 @@ fun DocumentReaderScreen(
     // source is attached ONLY for the fixed-page path; over the reflowable WebView the
     // chrome falls back to specular + grain, exactly like the EPUB reader (which, per
     // FolioNavShell, never attaches a source over its WebView either).
-    val pageGlassSource = if (!occludes && isPdf) Modifier.folioBackdropSource() else Modifier
+    val androidAppearance = com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current
+    val pageGlassSource = if (!occludes && isPdf && (!androidAppearance || (showBottom && activeTool == null))) {
+        Modifier.folioBackdropSource()
+    } else Modifier
 
     // The reading page is opaque and full-bleed, so the ground plane cannot be seen while this
     // route is up. Claim the occlusion so the field leaves the composition and Mirage's
@@ -261,8 +299,13 @@ fun DocumentReaderScreen(
                 is DocumentReaderLoadState.Error -> EmptyState(
                     Icons.Default.BrokenImage,
                     errorHeadline(load.error.kind),
-                    load.error.message,
-                    Modifier.align(Alignment.Center)
+                    restoreError ?: load.error.message,
+                    Modifier.align(Alignment.Center),
+                    action = if (load.error.kind == DocumentReaderErrorKind.MISSING_FILE && onLocateFile != null) ({
+                        androidx.compose.material3.Button(onClick = onLocateFile, enabled = !restoringFile) {
+                            Text(if (restoringFile) "Restoring file..." else "Locate file")
+                        }
+                    }) else null,
                 )
                 is DocumentReaderLoadState.Ready -> when (val content = load.content) {
                     is DocumentReaderContent.Pdf -> CompositionLocalProvider(
@@ -472,8 +515,8 @@ fun DocumentReaderScreen(
         AnimatedVisibility(
             visible = state.controlsVisible,
             modifier = Modifier.align(Alignment.TopCenter).padding(end = reservedEnd),
-            enter = if (morphMotion) fadeIn(chromeSpec) + slideInVertically(chromeSlide) { -it } else androidx.compose.animation.EnterTransition.None,
-            exit = if (morphMotion) fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { -it } else androidx.compose.animation.ExitTransition.None
+            enter = if (morphMotion) fadeIn(chromeSpec) + slideInVertically(chromeSlide) { -it / 4 } else androidx.compose.animation.EnterTransition.None,
+            exit = if (morphMotion) fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { -it / 4 } else androidx.compose.animation.ExitTransition.None
         ) {
             DocumentReaderBar(
                 state,
@@ -489,8 +532,8 @@ fun DocumentReaderScreen(
         AnimatedVisibility(
             visible = showBottom && !workspaceOpen,
             modifier = Modifier.align(Alignment.BottomCenter).padding(end = reservedEnd),
-            enter = if (morphMotion) fadeIn(chromeSpec) + slideInVertically(chromeSlide) { it } else androidx.compose.animation.EnterTransition.None,
-            exit = if (morphMotion) fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { it } else androidx.compose.animation.ExitTransition.None
+            enter = if (morphMotion) fadeIn(chromeSpec) + slideInVertically(chromeSlide) { it / 4 } else androidx.compose.animation.EnterTransition.None,
+            exit = if (morphMotion) fadeOut(chromeSpec) + slideOutVertically(chromeSlide) { it / 4 } else androidx.compose.animation.ExitTransition.None
         ) {
             // The bottom child is a floating island: it takes the nav-bar inset and the uniform
             // edge margin itself, so the wrapper stays a plain full-width slot and the capsule
@@ -516,7 +559,10 @@ fun DocumentReaderScreen(
                                 end = FolioTokens.insetReaderIsland,
                                 bottom = FolioTokens.insetReaderIsland,
                             )
-                            .readerIsland(FolioSoftShape(FolioTokens.radiusReaderIsland))
+                             .then(if (androidAppearance) Modifier.folioReaderGlass(
+                                 androidx.compose.foundation.shape.RoundedCornerShape(12.dp), FolioTheme.readerVeilAlpha,
+                                 pageOptics = showBottom && !workspaceOpen)
+                             else Modifier.readerIsland(FolioSoftShape(FolioTokens.radiusReaderIsland)))
                             .padding(vertical = 0.dp)
                     ) {
                         DocumentReaderControls(
@@ -555,24 +601,36 @@ fun DocumentReaderScreen(
         }
 
         if (activeTool == null) {
-            state.preview?.let { preview ->
+            AnimatedContent(
+                targetState = state.preview,
+                contentKey = { it != null },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (isPdf) 112.dp else 76.dp),
+                transitionSpec = {
+                    (if (morphMotion) (fadeIn(chromeSpec) + slideInVertically(chromeSlide) { it / 12 }) togetherWith fadeOut(chromeSpec)
+                    else EnterTransition.None togetherWith ExitTransition.None).using(null)
+                },
+                label = "document-scrub-preview",
+            ) { preview -> if (preview != null) {
                 ReaderNavigationPreview(preview.label, "Preview only. Release to read here.",
-                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 112.dp),
                     passage = preview.excerpt, loading = preview.loading)
-            }
+            } }
             if (state.preview == null && state.controlsVisible) state.returnPoint?.let { point ->
                 DocumentReturnBar(point, viewModel::returnToOrigin, viewModel::clearReturnPoint,
                     Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (isPdf) 120.dp else 76.dp))
             }
         }
         DocumentReaderWorkspace(activeTool, state, ::openWorkspace, ::closeWorkspace,
-            onPreviewProgress = { viewModel.previewProgress(it, workspaceOrigin) },
-            onPreviewBookmark = { viewModel.previewBookmark(it, workspaceOrigin) },
+            onPreviewProgress = {
+                if (viewModel.previewProgress(it, workspaceOrigin, fixedPageThumbnail)) closeWorkspace()
+            },
+            onPreviewBookmark = {
+                if (viewModel.previewBookmark(it, workspaceOrigin, fixedPageThumbnail)) closeWorkspace()
+            },
             onCancelPreview = viewModel::cancelPreview, onReadHere = ::readPreview,
             onRemoveBookmark = viewModel::removeBookmark, settings = settings, onSettingsChange = onSettingsChange,
             onOpenFullSettings = { closeWorkspace(); onOpenFullSettings() }, globalSettings = globalSettings,
             onMode = viewModel::setMode, onRotate = viewModel::rotateClockwise,
-            onResetZoom = { resetZoomKey++ }, layout = workspaceLayout)
+            onResetZoom = { resetZoomKey++ }, layout = workspaceLayout, fixedPageThumbnail = fixedPageThumbnail)
     }
     }
 }

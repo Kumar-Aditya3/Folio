@@ -60,7 +60,7 @@ private fun MangaDownloadsLocationRow(navModel: FolioNavModelImpl) {
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(FolioTokens.space2)
     ) {
-        Text("Manga downloads", style = FolioTheme.typography.bodyLarge, color = FolioTheme.colors.onSurface)
+        Text("Comic downloads", style = FolioTheme.typography.bodyLarge, color = FolioTheme.colors.onSurface)
         Text(
             "Where downloaded chapters are stored.",
             style = FolioTheme.typography.bodySmall,

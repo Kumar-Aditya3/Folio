@@ -78,7 +78,7 @@ class AppGraph(private val app: Application) {
     val tagRepository = JdbcTagRepository(database)
     val quoteRepository = JdbcQuoteRepository(database)
     val revisitRepository = JdbcRevisitRepository(database)
-    val settingsRepository = JdbcSettingsRepository(database)
+    val settingsRepository = JdbcSettingsRepository(database, com.folio.reader.settings.androidAppearanceDefaults)
 
     /**
      * Sync credentials live in a no-backup file store, NOT in the backed-up settings blob, so the

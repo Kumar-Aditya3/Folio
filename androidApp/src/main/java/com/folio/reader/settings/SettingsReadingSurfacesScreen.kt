@@ -9,13 +9,14 @@ import android.provider.Settings
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -27,6 +28,7 @@ import com.folio.reader.surfaces.*
 import com.folio.reader.ui.components.FolioRule
 import com.folio.reader.ui.components.FolioDialog
 import com.folio.reader.ui.theme.FolioTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -34,12 +36,15 @@ import kotlinx.coroutines.withContext
 fun SettingsReadingSurfacesScreen(navModel: FolioNavModelImpl, onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { ReadingSurfacePreferences(context) }
+    var hideTitlesAndCovers by remember { mutableStateOf(prefs.hideWidgetTitlesAndCovers) }
     var enabled by remember { mutableStateOf(prefs.reminders) }
     var minute by remember { mutableIntStateOf(prefs.minute) }
     var allowed by remember { mutableStateOf(ReadingNotifications.allowed(context)) }
     var clockOpen by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var snapshot by remember { mutableStateOf<ReadingSurfaceSnapshot?>(null) }
+    var previewFailed by remember { mutableStateOf(false) }
+    var previewAttempt by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -54,15 +59,22 @@ fun SettingsReadingSurfacesScreen(navModel: FolioNavModelImpl, onBack: () -> Uni
             enabled = true; prefs.reminders = true; ReadingReminderWorker.sync(context)
         } else message = "Notifications are off. You can enable them in Android settings."
     }
-    LaunchedEffect(Unit) {
-        runCatching { withContext(Dispatchers.IO) { navModel.graph.readingSurfaceSnapshot() } }
-            .onSuccess { snapshot = it }.onFailure { message = "Your library preview is taking a moment. Reopen this page to try again." }
+    LaunchedEffect(previewAttempt) {
+        previewFailed = false
+        try {
+            snapshot = withContext(Dispatchers.IO) { navModel.graph.readingSurfaceSnapshot() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            previewFailed = true
+        }
     }
     fun pin(kind: FolioWidgetKind) {
         val manager = AppWidgetManager.getInstance(context)
         if (Build.VERSION.SDK_INT >= 26 && manager.isRequestPinAppWidgetSupported) {
             val extras = android.os.Bundle().apply {
-                snapshot?.let { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, WidgetRefreshWorker.views(context, it, kind)) }
+                snapshot?.let { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW,
+                    WidgetRefreshWorker.views(context, it, kind, hideTitlesAndCovers = hideTitlesAndCovers)) }
             }
             val provider = when (kind) {
                 FolioWidgetKind.Reading -> ContinueReadingWidget::class.java
@@ -74,20 +86,37 @@ fun SettingsReadingSurfacesScreen(navModel: FolioNavModelImpl, onBack: () -> Uni
     }
     SettingsCategoryScaffold(title = "Widgets & notifications", onBack = onBack, scrollBody = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Your reading, wherever you are.", style = FolioTheme.typography.titleLarge, color = FolioTheme.colors.onSurface)
-        Text("Your place in the story. Your own reading rhythm.", style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
+        Text("Home-screen widgets", style = FolioTheme.typography.titleLarge, color = FolioTheme.colors.onSurface)
+        Text("Widgets use a painted Folio surface, not live wallpaper blur.", style = FolioTheme.typography.bodySmall,
+            color = FolioTheme.colors.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(hideTitlesAndCovers, role = Role.Switch) { hide ->
+            hideTitlesAndCovers = hide
+            prefs.hideWidgetTitlesAndCovers = hide
+            if (WidgetRefreshWorker.installed(context)) WidgetRefreshWorker.enqueue(context)
+        }.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Hide titles and covers", style = FolioTheme.typography.titleSmall, color = FolioTheme.colors.onSurface)
+                Text("Continue Reading and Audiobook still open your place, without showing what you're reading.",
+                    style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+            }
+            Switch(checked = hideTitlesAndCovers, onCheckedChange = null)
+        }
+        if (snapshot == null) {
+            Text(if (previewFailed) "Widget previews couldn't load." else "Loading widget previews...",
+                style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
+            if (previewFailed) TextButton(onClick = { previewAttempt++ }) { Text("Retry previews") }
+        }
         snapshot?.let { data ->
             Text("CONTINUE READING", style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.accentProgress)
-            NativeWidgetPreview(data, FolioWidgetKind.Reading)
+            NativeWidgetPreview(data, FolioWidgetKind.Reading, hideTitlesAndCovers)
             TextButton(onClick = { pin(FolioWidgetKind.Reading) }) { Text("Add Continue Reading widget") }
             Spacer(Modifier.height(14.dp))
             Text("DAILY RHYTHM", style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.accentProgress)
-            NativeWidgetPreview(data, FolioWidgetKind.Goal)
+            NativeWidgetPreview(data, FolioWidgetKind.Goal, hideTitlesAndCovers)
             TextButton(onClick = { pin(FolioWidgetKind.Goal) }) { Text("Add Daily Rhythm widget") }
             Spacer(Modifier.height(14.dp))
             Text("AUDIOBOOK", style = FolioTheme.typography.labelSmall, color = FolioTheme.colors.accentProgress)
-            NativeWidgetPreview(data, FolioWidgetKind.Audiobook)
+            NativeWidgetPreview(data, FolioWidgetKind.Audiobook, hideTitlesAndCovers)
             TextButton(onClick = { pin(FolioWidgetKind.Audiobook) }) { Text("Add Audiobook widget") }
         }
         Text("Widgets follow your Folio palette. Resize them on your home screen; tap to return to your reader or statistics.",
@@ -127,9 +156,9 @@ fun SettingsReadingSurfacesScreen(navModel: FolioNavModelImpl, onBack: () -> Uni
         }
         FolioRule(Modifier.padding(vertical = 20.dp))
         Text("New chapters, together", style = FolioTheme.typography.titleMedium, color = FolioTheme.colors.onSurface)
-        Text("A single manga digest with a direct way back to your chapters. Downloads keep their quiet progress notification.",
+        Text("The update summary opens a comic or your Comics shelf. Downloads keep their quiet progress notification.",
             style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant)
-        TextButton(onClick = { navModel.navController?.navigate(FolioDestination.settings(FolioSettingsCategory.MANGA)) }) { Text("Manage manga updates") }
+        TextButton(onClick = { navModel.navController?.navigate(FolioDestination.settings(FolioSettingsCategory.MANGA)) }) { Text("Manage comic updates") }
         message?.let { Text(it, style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.accentProgress, modifier = Modifier.padding(top = 12.dp)) }
         }
     })
@@ -152,14 +181,15 @@ fun SettingsReadingSurfacesScreen(navModel: FolioNavModelImpl, onBack: () -> Uni
 }
 
 @Composable
-private fun NativeWidgetPreview(snapshot: ReadingSurfaceSnapshot, kind: FolioWidgetKind) {
+private fun NativeWidgetPreview(snapshot: ReadingSurfaceSnapshot, kind: FolioWidgetKind, hideTitlesAndCovers: Boolean) {
     // Preview the actual RemoteViews tree used by the launcher.
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     val width = maxWidth.value.toInt()
     val height = WidgetRefreshWorker.defaultHeight(kind)
     AndroidView(factory = { FrameLayout(it) }, update = { host ->
         host.removeAllViews()
-        val view = WidgetRefreshWorker.views(host.context, snapshot, kind, width, height).apply(host.context, host)
+        val view = WidgetRefreshWorker.views(host.context, snapshot, kind, width, height,
+            hideTitlesAndCovers = hideTitlesAndCovers).apply(host.context, host)
         fun disableClicks(node: android.view.View) {
             node.isClickable = false
             if (node is android.view.ViewGroup) for (i in 0 until node.childCount) disableClicks(node.getChildAt(i))

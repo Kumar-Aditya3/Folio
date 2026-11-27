@@ -101,6 +101,7 @@ class StatisticsPhaseCTest {
         override suspend fun getCollectionByName(name: String): Collection? = null
         override suspend fun getCollectionsForBook(bookId: String): List<Collection> = emptyList()
         override suspend fun addBookToCollection(bookId: String, collectionId: String) {}
+        override suspend fun addBooksToCollections(bookIds: Set<String>, collectionIds: Set<String>) = error("Not used")
         override suspend fun removeBookFromCollection(bookId: String, collectionId: String) {}
         override suspend fun createCollection(name: String): Collection =
             Collection(id = name, name = name)

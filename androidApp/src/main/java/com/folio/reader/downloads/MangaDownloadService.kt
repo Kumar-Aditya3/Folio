@@ -71,7 +71,7 @@ class MangaDownloadService : Service() {
         // Must go foreground promptly — the system kills a startForegroundService that does
         // not within ~5s. Never gated on POST_NOTIFICATIONS: with the permission denied the
         // notification is simply invisible, but the service still runs and downloads continue.
-        goForeground("Downloading manga…")
+        goForeground("Downloading comic chapters…")
         if (queueJob?.isActive != true) {
             queueJob = scope.launch { observeQueue() }
         }
@@ -187,10 +187,10 @@ class MangaDownloadService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Manga downloads",
+            "Comic downloads",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Ongoing progress while manga chapters download"
+            description = "Ongoing progress while comic chapters download"
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)

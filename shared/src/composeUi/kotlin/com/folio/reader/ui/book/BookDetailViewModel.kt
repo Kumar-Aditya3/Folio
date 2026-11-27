@@ -5,23 +5,29 @@ import com.folio.reader.database.BookmarkRepository
 import com.folio.reader.database.CollectionRepository
 import com.folio.reader.database.HighlightRepository
 import com.folio.reader.database.NoteRepository
+import com.folio.reader.database.ReadingPositionRepository
 import com.folio.reader.database.ReadingSessionRepository
 import com.folio.reader.database.SeriesRepository
 import com.folio.reader.database.TagRepository
 import com.folio.reader.ml.AutoTaggerService
 import com.folio.reader.ml.TagSuggestion
 import com.folio.reader.model.Book
+import com.folio.reader.model.BookStatus
 import com.folio.reader.model.Bookmark
-import com.folio.reader.model.CloudState
+import com.folio.reader.model.Chapter
 import com.folio.reader.model.Collection
 import com.folio.reader.model.Highlight
 import com.folio.reader.model.Note
+import com.folio.reader.model.ReadingPosition
 import com.folio.reader.model.ReadingSession
 import com.folio.reader.model.Series
 import com.folio.reader.model.Tag
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,8 +51,12 @@ class BookDetailViewModel(
      * never sees the suggestion affordance rather than seeing one that does nothing.
      */
     private val autoTagger: AutoTaggerService? = null,
+    private val positionRepository: ReadingPositionRepository? = null,
 ) {
     private val _book = MutableStateFlow<Book?>(null)
+    private val _loadError = MutableStateFlow<String?>(null)
+    private val _managementReady = MutableStateFlow(false)
+    private val _savedPlace = MutableStateFlow<BookSavedPlace?>(null)
     private val _sessions = MutableStateFlow<List<ReadingSession>>(emptyList())
     private val _highlights = MutableStateFlow<List<Highlight>>(emptyList())
     private val _bookmarks = MutableStateFlow<List<Bookmark>>(emptyList())
@@ -65,6 +75,9 @@ class BookDetailViewModel(
     // the cover morph had no target when the flight began, so the thumbnail zoomed
     // out and the header text flashed in late. See seed()/BookHandoff.
     val book: StateFlow<Book?> = _book.asStateFlow()
+    val loadError: StateFlow<String?> = _loadError.asStateFlow()
+    val managementReady: StateFlow<Boolean> = _managementReady.asStateFlow()
+    internal val savedPlace: StateFlow<BookSavedPlace?> = _savedPlace.asStateFlow()
     val sessions: Flow<List<ReadingSession>> = _sessions.asStateFlow()
     val highlights: Flow<List<Highlight>> = _highlights.asStateFlow()
     val bookmarks: Flow<List<Bookmark>> = _bookmarks.asStateFlow()
@@ -91,38 +104,88 @@ class BookDetailViewModel(
         if (_book.value == null) _book.value = book
     }
 
-    fun loadBook(bookId: String) {
+    fun close() {
+        viewModelScope.cancel()
+    }
+
+    suspend fun loadBook(bookId: String) = coroutineScope {
+        if (_book.value?.id != bookId) {
+            _book.value = null
+            _series.value = null
+            _collections.value = emptyList()
+            _tags.value = emptyList()
+            _sessions.value = emptyList()
+            _bookmarks.value = emptyList()
+            _highlights.value = emptyList()
+            _notes.value = emptyList()
+        }
         currentBookId = bookId
-        viewModelScope.launch {
-            val loadedBook = bookRepository.getBook(bookId)
-            _book.value = loadedBook
+        _loadError.value = null
+        _managementReady.value = false
+        _savedPlace.value = null
+        val loadedBook = try {
+            bookRepository.getBook(bookId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _loadError.value = "Couldn't load this book."
+            null
+        }
+        _book.value = loadedBook
+        if (loadedBook == null) {
+            if (_loadError.value == null) _loadError.value = "This book is no longer in your library."
+            return@coroutineScope
+        }
 
-            _series.value = loadedBook?.seriesId?.let { seriesRepository.getSeries(it) }
-            _availableSeries.value = seriesRepository.getAllSeries().first()
-            _availableCollections.value = collectionRepository.getAllCollections().first()
-
-            launch {
-                sessionRepository.getSessionsForBook(bookId).collect { _sessions.value = it }
-            }
-            launch {
-                bookmarkRepository.getBookmarksForBook(bookId).collect { _bookmarks.value = it }
-            }
-            launch {
-                highlightRepository.getHighlightsForBook(bookId).collect { _highlights.value = it }
-            }
-            launch {
-                noteRepository.getNotesForBook(bookId).collect { _notes.value = it }
-            }
-            launch {
-                _collections.value = collectionRepository.getCollectionsForBook(bookId)
-            }
-            launch {
+        launch { sessionRepository.getSessionsForBook(bookId).collect { _sessions.value = it } }
+        launch { bookmarkRepository.getBookmarksForBook(bookId).collect { _bookmarks.value = it } }
+        launch { highlightRepository.getHighlightsForBook(bookId).collect { _highlights.value = it } }
+        launch { noteRepository.getNotesForBook(bookId).collect { _notes.value = it } }
+        launch {
+            try {
+                loadMetadata(loadedBook)
                 _tags.value = tagRepository.getTagsForBook(bookId)
-            }
-            launch {
                 _availableTags.value = tagRepository.getAllTags().first()
+                _managementReady.value = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep editing disabled rather than saving over memberships we couldn't load.
             }
         }
+        launch {
+            try {
+                val position = positionRepository?.getLatestPositionAcrossDevices(bookId)
+                if (position != null) {
+                    _savedPlace.value = bookSavedPlace(loadedBook, position, bookRepository.getChaptersForBook(bookId))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The visible progress and normal reader action still work without a saved-place label.
+            }
+        }
+        Unit
+    }
+
+    internal suspend fun relatedBooks(bookId: String, link: BookRelatedLink): List<Book> = when (link.kind) {
+        BookRelatedKind.SERIES -> if (seriesRepository.getSeries(link.id) != null) {
+            bookRepository.getBooksBySeries(link.id).first().sortedBy { it.seriesNumber ?: Double.MAX_VALUE }
+        } else emptyList()
+        BookRelatedKind.COLLECTION -> if (collectionRepository.getCollection(link.id) != null) {
+            bookRepository.getBooksByCollection(link.id).first()
+        } else emptyList()
+        BookRelatedKind.TAG -> tagRepository.getBooksForTag(link.id)
+    }.filterNot { it.id == bookId }
+
+    internal suspend fun resolveRelatedBook(bookId: String, link: BookRelatedLink): Book? {
+        val book = bookRepository.getBook(bookId) ?: return null
+        val stillRelated = when (link.kind) {
+            BookRelatedKind.SERIES -> book.seriesId == link.id && seriesRepository.getSeries(link.id) != null
+            BookRelatedKind.COLLECTION -> collectionRepository.getCollectionsForBook(bookId).any { it.id == link.id }
+            BookRelatedKind.TAG -> tagRepository.getTagsForBook(bookId).any { it.id == link.id }
+        }
+        return book.takeIf { stillRelated }
     }
 
     fun saveMetadata(
@@ -180,15 +243,14 @@ class BookDetailViewModel(
             if (targetCollectionIds.isNotEmpty()) {
                 collectionRepository.assign(bookId, targetCollectionIds)
             }
-            refreshMetadata(bookId)
+            _book.value = bookRepository.getBook(bookId)
+            _book.value?.let { loadMetadata(it) }
         }
     }
 
-    private suspend fun refreshMetadata(bookId: String) {
-        val refreshed = bookRepository.getBook(bookId)
-        _book.value = refreshed
-        _series.value = refreshed?.seriesId?.let { seriesRepository.getSeries(it) }
-        _collections.value = collectionRepository.getCollectionsForBook(bookId)
+    private suspend fun loadMetadata(book: Book) {
+        _series.value = book.seriesId?.let { seriesRepository.getSeries(it) }
+        _collections.value = collectionRepository.getCollectionsForBook(book.id)
         _availableSeries.value = seriesRepository.getAllSeries().first()
         _availableCollections.value = collectionRepository.getAllCollections().first()
     }
@@ -290,6 +352,23 @@ class BookDetailViewModel(
 
     private fun String.blankToNull(): String? = trim().takeIf { it.isNotEmpty() }
 }
+
+internal fun Book.hasReadingHistory(): Boolean =
+    status != BookStatus.UNREAD && (normalizedProgress > 0.0 || lastOpenedAt != null)
+
+internal data class BookSavedPlace(val chapterTitle: String, val percent: Int)
+
+internal fun bookSavedPlace(book: Book, position: ReadingPosition, chapters: List<Chapter>): BookSavedPlace? {
+    if (position.bookId != book.id || !book.hasReadingHistory()) return null
+    val chapter = chapters.firstOrNull {
+        it.bookId == book.id && it.id == position.chapterId && it.spineIndex == position.spineIndex
+    } ?: return null
+    return BookSavedPlace(chapter.title.ifBlank { "Section ${chapter.spineIndex + 1}" }, book.progressPercent)
+}
+
+internal enum class BookRelatedKind { SERIES, COLLECTION, TAG }
+
+internal data class BookRelatedLink(val kind: BookRelatedKind, val id: String, val name: String)
 
 /**
  * The suggestion panel's state.

@@ -153,11 +153,14 @@ internal fun ReaderChromeGroup(
     modifier: Modifier = Modifier,
     single: Boolean = false,
     verticalInset: Dp = 8.dp,
+    pageOptics: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(modifier) {
-        Box(Modifier.matchParentSize().padding(vertical = verticalInset, horizontal = if (single) 8.dp else 0.dp)
-            .readerIsland(FolioSoftShape(8.dp)))
+        val plane = Modifier.matchParentSize().padding(vertical = verticalInset, horizontal = if (single) 8.dp else 0.dp)
+        Box(if (pageOptics && com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current)
+            plane.folioReaderGlass(RoundedCornerShape(12.dp), FolioTheme.readerVeilAlpha, pageOptics = true)
+            else plane.readerIsland(FolioSoftShape(8.dp)))
         content()
     }
 }

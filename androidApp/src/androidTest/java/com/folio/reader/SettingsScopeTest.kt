@@ -36,19 +36,20 @@ class SettingsScopeTest {
     private fun openReaderPanel(bookId: String) {
         compose.openReader(bookId)
         var gearVisible = runCatching {
-            compose.onNodeWithContentDescription("Settings").assertExists()
+            compose.onNodeWithContentDescription("Reader tools").assertExists()
         }.isSuccess
         var attempts = 0
         while (!gearVisible && attempts < 3) {
             FolioTestBase.tapReaderPage()
             Thread.sleep(400)
             gearVisible = runCatching {
-                compose.onNodeWithContentDescription("Settings").assertExists()
+                compose.onNodeWithContentDescription("Reader tools").assertExists()
             }.isSuccess
             attempts++
         }
         check(gearVisible) { "Reader chrome never showed the settings gear" }
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithContentDescription("Reader tools").performClick()
+        compose.onNodeWithText("Settings").performClick()
         compose.waitUntil(8000) {
             runCatching { compose.onNodeWithText("Applies to:").assertExists() }.isSuccess
         }

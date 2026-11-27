@@ -20,6 +20,7 @@ import com.folio.reader.settings.*
 import com.folio.reader.ui.components.*
 import com.folio.reader.ui.settings.AnimationsSettingsPanel
 import com.folio.reader.ui.settings.MaterialStudioSettings
+import com.folio.reader.ui.settings.TransparencySettingsPanel
 import com.folio.reader.ui.theme.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -63,8 +64,15 @@ class AnimationControlOwnershipTest {
         val database = Database(DesktopPlatform(root).fileSystem.getDatabasePath())
         try {
             val repo = JdbcSettingsRepository(database)
+            val installDefaults = ReaderSettings(appThemeId = ThemePack.PAPER_INK.lightAppPaletteId, minimalLiquidGlass = true)
+            val androidRepo = JdbcSettingsRepository(database, installDefaults)
+            assertEquals(installDefaults, androidRepo.getGlobalSettings())
+            assertEquals(ReaderSettings(), repo.getGlobalSettings())
+            val initialEdit = androidRepo.mergeGlobalSettings { it.copy(dailyGoalMinutes = 25) }
+            assertEquals(installDefaults.copy(dailyGoalMinutes = 25), initialEdit)
             repo.setRaw("global_reader_settings", """{"materials":{"enabled":true,"background":"ECLIPSE"},"dailyGoalMinutes":45}""")
             val restored = repo.getGlobalSettings()
+            assertEquals(restored, androidRepo.getGlobalSettings(), "Use legacy defaults for omitted fields in saved rows")
             assertEquals("Eclipse", restored.fieldOverrides[FOLIO_FIELD_GLOBAL_KEY])
             val edited = repo.mergeGlobalSettings { it.copy(materials = it.materials.copy(color = .2f)) }
             assertEquals(45, edited.dailyGoalMinutes)
@@ -177,16 +185,59 @@ class AnimationControlOwnershipTest {
             try {
                 capture.image()
                 val nodes = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
-                val selected = nodes.single { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton && it.config.getOrNull(SemanticsProperties.Selected) == true }
+                val selected = nodes.single { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton &&
+                    it.config.getOrNull(SemanticsProperties.Selected) == true &&
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == kind.displayName() } }
                 assertTrue(selected.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == kind.displayName() })
                 assertTrue(selected.boundsInRoot.bottom < 650f)
-                val next = nodes.first { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton && it.config.getOrNull(SemanticsProperties.Selected) == false }
+                val next = nodes.first { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton &&
+                    it.config.getOrNull(SemanticsProperties.Selected) == false &&
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text ->
+                        text.text == "Default" || text.text == "Plain" || FolioFieldKind.entries.any { it.displayName() == text.text }
+                    } }
                 assertTrue(next.config[SemanticsActions.OnClick].action!!.invoke())
                 capture.image()
                 assertNotEquals(kind.name, settings.value.fieldOverrides[FOLIO_FIELD_GLOBAL_KEY])
                 assertFalse(settings.value.materials.enabled)
                 capture.save("picker-${kind.name}")
             } finally { scene.close() }
+        }
+    }
+
+    @Test fun androidMaterialAndMotionChoicesRemainIndependentAtLargeType() = SwingUtilities.invokeAndWait {
+        fonts()
+        val initial = ReaderSettings(appThemeId = AppPalette.PAPER_INK.id, minimalLiquidGlass = true,
+            fieldOverrides = mapOf(FOLIO_FIELD_GLOBAL_KEY to "DotOrbit"))
+        val prefs = mutableStateOf(initial)
+        val scene = ImageComposeScene(360, 850, density = androidx.compose.ui.unit.Density(1f, 1.6f)) {
+            CompositionLocalProvider(LocalFolioAndroidAppearance provides true) {
+                FolioTheme.AppTheme(AppPalette.PAPER_INK, motion = prefs.value.motion, daylight = FolioDaylight.Neutral) {
+                    FolioGlassRoot(GlassCapabilities.None, inFlowGlass = !prefs.value.minimalLiquidGlass) {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                            TransparencySettingsPanel(prefs.value, { prefs.value = it })
+                        }
+                    }
+                }
+            }
+        }
+        val capture = Capture(scene)
+        fun choice(label: String) = scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }.single {
+            it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton &&
+                it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == label }
+        }
+        try {
+            capture.image()
+            assertTrue(choice("Controls only").config[SemanticsProperties.Selected])
+            assertTrue(choice("Follow system").config[SemanticsProperties.Selected])
+            assertTrue(choice("Matte").config[SemanticsActions.OnClick].action!!.invoke())
+            capture.image()
+            assertTrue(choice("Reduced").config[SemanticsActions.OnClick].action!!.invoke())
+            capture.image()
+            assertTrue(choice("Matte").config[SemanticsProperties.Selected])
+            assertTrue(choice("Reduced").config[SemanticsProperties.Selected])
+            assertEquals(initial.copy(liquidGlassEffects = false, minimalLiquidGlass = false, motion = still), prefs.value)
+        } finally {
+            scene.close()
         }
     }
 

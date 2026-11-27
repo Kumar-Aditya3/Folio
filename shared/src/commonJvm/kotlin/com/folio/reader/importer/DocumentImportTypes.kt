@@ -37,7 +37,7 @@ sealed class IncomingContentResult {
     data class IoError(val reason: String, val cause: Throwable? = null) : IncomingContentResult()
 }
 
-/** True when the item was already in the library — not a new import, should open directly. */
+/** True when the item was already in the library, without changing the existing item. */
 val IncomingContentResult.isAlreadyInLibrary: Boolean
     get() = this is IncomingContentResult.DuplicateBook ||
         this is IncomingContentResult.DuplicateDocument
@@ -46,6 +46,27 @@ val IncomingContentResult.isAlreadyInLibrary: Boolean
 val IncomingContentResult.isNewImport: Boolean
     get() = this is IncomingContentResult.ImportedBook ||
         this is IncomingContentResult.ImportedDocument
+
+/** The selected file's name can differ from its library title or from the existing copy's name. */
+data class IncomingFileResult(val filename: String, val result: IncomingContentResult) {
+    val libraryTitle: String? get() = when (result) {
+        is IncomingContentResult.ImportedBook -> result.book.title
+        is IncomingContentResult.DuplicateBook -> result.book.title
+        is IncomingContentResult.ImportedDocument -> result.document.title
+        is IncomingContentResult.DuplicateDocument -> result.document.title
+        else -> null
+    }
+
+    val failureReason: String? get() = when (result) {
+        is IncomingContentResult.Unsupported -> result.reason
+        is IncomingContentResult.Unsafe -> result.reason
+        is IncomingContentResult.Corrupt -> result.reason
+        is IncomingContentResult.Encrypted -> result.reason
+        is IncomingContentResult.TooLarge -> result.reason
+        is IncomingContentResult.IoError -> result.reason
+        else -> null
+    }
+}
 
 /** Includes files that could not be copied into the import batch. */
 fun importResultSummary(results: List<IncomingContentResult>, unreadableFiles: Int = 0): String {

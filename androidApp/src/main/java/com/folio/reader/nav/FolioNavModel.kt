@@ -108,7 +108,13 @@ interface FolioNavModel {
     fun mangaDetailContent(mangaId: String, onBack: () -> Unit, onRead: (String) -> Unit)
 
     @Composable
-    fun mangaReaderContent(mangaId: String, chapterId: String, onBack: () -> Unit, onNextChapter: (String) -> Unit)
+    fun mangaReaderContent(
+        mangaId: String,
+        chapterId: String,
+        onBack: () -> Unit,
+        onNextChapter: (String) -> Unit,
+        initialPage: Int? = null,
+    )
 
     @Composable
     fun mangaSourceBrowseContent(sourceId: Long, query: String, onBack: () -> Unit, onOpenManga: (String) -> Unit)

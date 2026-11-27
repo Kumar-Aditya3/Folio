@@ -22,6 +22,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -55,11 +58,13 @@ internal fun NoteComposerDialog(
     morphKey: Any? = null,
     anchor: Rect? = null,
     autoFocus: Boolean = false,
+    saving: Boolean = false,
+    saveFailed: Boolean = false,
 ) {
     // The shared host owns focus, one-level dismissal and keyboard clearance.
     FolioDialog(
         expanded = true,
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = "Note",
         // This editor belongs to the reader and follows its controls preference.
         fillAlpha = readerWorkspaceFill(FolioTheme.readerPanelVeilAlpha),
@@ -67,14 +72,14 @@ internal fun NoteComposerDialog(
         anchor = anchor,
     ) {
         ReaderNoteEditor(passage, noteContent, onNoteChange, onSave, onCancel, morphKey = morphKey,
-            autoFocus = autoFocus, onRetain = onDismiss)
+            autoFocus = autoFocus, onRetain = onDismiss, saving = saving, saveFailed = saveFailed)
     }
 }
 
 @Composable
 internal fun ReaderNoteEditor(passage: String, noteContent: String, onNoteChange: (String) -> Unit,
     onSave: () -> Unit, onCancel: () -> Unit, morphKey: Any? = null, embedded: Boolean = false,
-    autoFocus: Boolean = false, onRetain: (() -> Unit)? = null) {
+    autoFocus: Boolean = false, onRetain: (() -> Unit)? = null, saving: Boolean = false, saveFailed: Boolean = false) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(autoFocus) { if (autoFocus) focus.requestFocus() }
     Column(if (embedded) Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)
@@ -97,11 +102,15 @@ internal fun ReaderNoteEditor(passage: String, noteContent: String, onNoteChange
                 value = noteContent,
                 onValueChange = onNoteChange,
                 label = { Text("Your note") },
+                enabled = !saving,
                 minLines = 3,
                 maxLines = 8,
                 modifier = Modifier.fillMaxWidth().focusRequester(focus)
             )
         }
+        if (saveFailed) Text("Couldn't save your note. Your draft is still here.",
+            modifier = Modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.error)
         if (onRetain != null) Text("Closing keeps this draft while you stay in the reader.",
             style = FolioTheme.typography.bodySmall, color = FolioTheme.colors.onSurfaceVariant,
             modifier = Modifier.padding(top = 12.dp))
@@ -111,12 +120,12 @@ internal fun ReaderNoteEditor(passage: String, noteContent: String, onNoteChange
                 .padding(top = 16.dp),
             horizontalArrangement = Arrangement.End,
         ) {
-            TextButton(onClick = onCancel) { Text("Discard draft") }
-            if (onRetain != null) TextButton(onClick = onRetain) { Text("Keep draft") }
+            TextButton(onClick = onCancel, enabled = !saving) { Text("Discard draft") }
+            if (onRetain != null) TextButton(onClick = onRetain, enabled = !saving) { Text("Keep draft") }
             TextButton(
                 onClick = onSave,
-                enabled = noteContent.isNotBlank()
-            ) { Text("Save") }
+                enabled = noteContent.isNotBlank() && !saving
+            ) { Text(if (saving) "Saving..." else if (saveFailed) "Retry" else "Save") }
         }
     }
 }

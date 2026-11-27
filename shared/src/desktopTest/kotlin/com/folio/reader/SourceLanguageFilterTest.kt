@@ -5,6 +5,7 @@ import com.folio.reader.manga.ExtensionEntry
 import com.folio.reader.ui.manga.defaultSourceLanguages
 import com.folio.reader.ui.manga.filterSourcesByLanguage
 import com.folio.reader.ui.manga.languageLabel
+import com.folio.reader.ui.manga.mangaSourceLabel
 import com.folio.reader.ui.manga.unavailableBrowseExtensions
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -76,6 +77,13 @@ class SourceLanguageFilterTest {
         assertEquals("Thai", languageLabel("th"))
         assertEquals("All languages", languageLabel("all"))
         assertEquals("", languageLabel(""))
+    }
+
+    @Test
+    fun `only the built-in source is relabeled`() {
+        assertEquals("Local comics", mangaSourceLabel(local.id, local.name))
+        assertEquals(multiLang.name, mangaSourceLabel(multiLang.id, multiLang.name))
+        assertEquals(local.name, mangaSourceLabel(webtoonsEn.id, local.name))
     }
 
     private fun extension(pkg: String, trusted: Boolean) = ExtensionEntry(

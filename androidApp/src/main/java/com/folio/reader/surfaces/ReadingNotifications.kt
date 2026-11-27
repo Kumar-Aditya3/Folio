@@ -27,13 +27,18 @@ object ReadingNotifications {
         })
         if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(REMINDER)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val entry = snapshot.entry
-        val open = ReadingSurfaceIntents.pending(context, entry?.kind ?: "home", entry?.id.orEmpty())
+        val open = ReadingSurfaceIntents.pending(context, entry?.kind ?: "library", entry?.id.orEmpty())
+        val actionLabel = when (entry?.kind) {
+            null -> "Open Library"
+            "manga" -> "Open comic"
+            else -> "Continue reading"
+        }
         val text = entry?.let { "Return to ${it.title}. A few quiet pages are enough." }
             ?: "A little room for reading. Your library is waiting."
         val notification = NotificationCompat.Builder(context, REMINDER).setSmallIcon(R.drawable.ic_notification_folio)
             .setContentTitle("A moment for your next page").setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setColor(snapshot.accent)
-            .setContentIntent(open).addAction(0, "Read now", open).setAutoCancel(true)
+            .setContentIntent(open).addAction(0, actionLabel, open).setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setOnlyAlertOnce(true).setTimeoutAfter(90 * 60 * 1000L)
         WidgetArtwork.cover(entry?.cover)?.let { notification.setLargeIcon(it) }
@@ -49,7 +54,7 @@ object ReadingNotifications {
         val manager = context.getSystemService(NotificationManager::class.java)
         val channel = "download_results"
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(channel, "Download results", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "A quiet summary when your manga download queue finishes"; setShowBadge(false)
+            description = "A quiet summary when your comic download queue finishes"; setShowBadge(false)
         })
         val open = ReadingSurfaceIntents.pending(context, "downloads")
         val text = if (failed == 0) "$complete ${if (complete == 1) "chapter is" else "chapters are"} ready for offline reading."

@@ -110,9 +110,8 @@ internal val FOLIO_LIGHTS: Map<String, FolioLight> = mapOf(
  * source burns — which [FolioLight.strength] decides from polarity at the call site.
  */
 fun folioLightFor(palette: AppPalette): FolioLight {
-    val pack = ThemePack.ALL.firstOrNull {
-        it.lightAppPaletteId == palette.id || it.darkAppPaletteId == palette.id
-    } ?: return FolioLight.Default
+    val pack = ThemePack.forPalette(palette) ?: return FolioLight.Default
+    if (pack == ThemePack.PAPER_INK) return FolioLight.Default.copy(strengthDark = .035f, strengthLight = .025f)
     return FOLIO_LIGHTS[pack.id] ?: FolioLight.Default
 }
 

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import com.folio.reader.ui.components.FolioMenuItem as DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -50,6 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folio.reader.manga.MangaChapter
+import com.folio.reader.manga.MangaDownload
+import com.folio.reader.manga.MangaDownloadStatus
+import com.folio.reader.ui.components.ConfirmDialog
 import com.folio.reader.ui.components.FolioTopBar
 import com.folio.reader.ui.components.folioBackdropSource
 import com.folio.reader.ui.components.folioVeil
@@ -64,7 +68,7 @@ import com.folio.reader.ui.theme.folioBarTopInset
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 internal fun ChapterRow(
     chapter: MangaChapter,
-    download: com.folio.reader.manga.MangaDownload?,
+    download: MangaDownload?,
     downloadsAvailable: Boolean,
     selected: Boolean,
     inSelectionMode: Boolean,
@@ -74,6 +78,7 @@ internal fun ChapterRow(
     onMarkPrevious: () -> Unit,
     onToggleBookmark: () -> Unit,
     onDownload: () -> Unit,
+    onRetryDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteDownload: () -> Unit,
 ) {
@@ -82,10 +87,9 @@ internal fun ChapterRow(
     val status = download?.status
     val dlTotal = download?.totalPages ?: 0
     val dlDone = download?.downloadedPages ?: 0
-    val isDownloaded = chapter.downloadedPages > 0 || status == com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED
-    val inFlight = status == com.folio.reader.manga.MangaDownloadStatus.QUEUED ||
-        status == com.folio.reader.manga.MangaDownloadStatus.DOWNLOADING ||
-        status == com.folio.reader.manga.MangaDownloadStatus.ERROR
+    val isDownloaded = chapter.hasOfflineCopy(download)
+    val failed = status == MangaDownloadStatus.ERROR
+    val inFlight = status == MangaDownloadStatus.QUEUED || status == MangaDownloadStatus.DOWNLOADING
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -125,7 +129,7 @@ internal fun ChapterRow(
                         if (dlTotal > 0) "Downloading $dlDone/$dlTotal" else "Downloading"
                     com.folio.reader.manga.MangaDownloadStatus.ERROR ->
                         download?.error?.takeIf { it.isNotBlank() }?.let { "Download failed · $it" } ?: "Download failed"
-                    else -> if (isDownloaded && chapter.downloadedPages > 0) "Downloaded" else null
+                    else -> if (isDownloaded) "Downloaded" else null
                 },
             ).joinToString(" • ")
             if (sub.isNotBlank()) {
@@ -165,20 +169,25 @@ internal fun ChapterRow(
 
             else -> Unit
         }
+        if (inSelectionMode) return@Row
         IconButton(onClick = onToggleBookmark) {
             Icon(
                 imageVector = if (chapter.bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                contentDescription = "Bookmark",
+                contentDescription = if (chapter.bookmarked) "Remove chapter bookmark" else "Bookmark chapter",
                 tint = if (chapter.bookmarked) colors.primary else colors.onSurfaceVariant,
             )
         }
         if (downloadsAvailable) {
-            if (inFlight) {
+            if (failed) {
+                IconButton(onClick = onRetryDownload) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Retry chapter download", tint = colors.error)
+                }
+            } else if (inFlight) {
                 IconButton(onClick = onCancelDownload) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = "Cancel download",
-                        tint = if (status == com.folio.reader.manga.MangaDownloadStatus.ERROR) colors.error else colors.onSurfaceVariant,
+                        tint = colors.onSurfaceVariant,
                     )
                 }
             } else if (!isDownloaded) {
@@ -206,9 +215,9 @@ internal fun ChapterRow(
                         onMarkPrevious()
                     },
                 )
-                if (inFlight && downloadsAvailable) {
+                if ((inFlight || failed) && downloadsAvailable) {
                     DropdownMenuItem(
-                        text = { Text("Cancel download") },
+                        text = { Text(if (failed) "Remove failed download" else "Cancel download") },
                         onClick = {
                             menuOpen = false
                             onCancelDownload()
@@ -217,7 +226,7 @@ internal fun ChapterRow(
                 }
                 if (isDownloaded && downloadsAvailable) {
                     DropdownMenuItem(
-                        text = { Text("Delete download") },
+                        text = { Text("Remove offline files") },
                         onClick = {
                             menuOpen = false
                             onDeleteDownload()
@@ -237,13 +246,15 @@ fun DownloadsScreen(
     viewModel: DownloadsViewModel,
     onBack: () -> Unit,
     onPickLocation: () -> Unit = {},
+    onRead: ((MangaDownload) -> Unit)? = null,
 ) {
     val queue by viewModel.queue.collectAsState()
     val titles by viewModel.mangaTitles.collectAsState()
-    val chapterNames by viewModel.chapterNames.collectAsState()
+    val chapters by viewModel.chapters.collectAsState()
     val storageDescription by viewModel.storageDescription.collectAsState()
     var showStorage by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
+    var pendingCancellation by remember { mutableStateOf<MangaDownload?>(null) }
     val finishedCount = queue.count { it.status == com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED }
     val failedCount = queue.count { it.status == com.folio.reader.manga.MangaDownloadStatus.ERROR }
     val operationalQueue = remember(queue) {
@@ -307,6 +318,7 @@ fun DownloadsScreen(
                     }
                 }
                 items(operationalQueue, key = { it.id }) { download ->
+                    val chapter = chapters[download.chapterId]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -322,7 +334,7 @@ fun DownloadsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            chapterNames[download.chapterId]?.takeIf { it.isNotBlank() }?.let { name ->
+                            chapter?.name?.takeIf { it.isNotBlank() }?.let { name ->
                                 Text(
                                     name,
                                     style = FolioTheme.typography.bodySmall,
@@ -363,9 +375,12 @@ fun DownloadsScreen(
                             }
                         }
                         if (download.status != com.folio.reader.manga.MangaDownloadStatus.DOWNLOADED) {
-                            IconButton(onClick = { viewModel.cancel(download.id) }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Cancel download of ${chapterNames[download.chapterId] ?: "this chapter"}", tint = FolioTheme.colors.error)
+                            IconButton(onClick = { pendingCancellation = download }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Cancel download of ${chapter?.name ?: "this chapter"}", tint = FolioTheme.colors.error)
                             }
+                        } else if (onRead != null && chapter != null) {
+                            val resume = !chapter.read && chapter.lastPageRead > 0
+                            TextButton(onClick = { onRead(download) }) { Text(if (resume) "Resume" else "Read offline") }
                         }
                     }
                 }
@@ -397,6 +412,17 @@ fun DownloadsScreen(
                 }
             },
         )
+
+        pendingCancellation?.let { download ->
+            ConfirmDialog(
+                title = "Remove download from queue?",
+                message = "Partially downloaded files for this chapter will be removed. Reading progress will be kept.",
+                confirmText = "Remove from queue",
+                destructive = true,
+                onConfirm = { viewModel.cancel(download.id) },
+                onDismiss = { pendingCancellation = null },
+            )
+        }
     }
 
     if (showStorage) com.folio.reader.ui.components.FolioDialog(

@@ -204,6 +204,8 @@ fun BookCover(
         failed = decoded == null
     }
 
+    val android = com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current
+    val coverShape = RoundedCornerShape(if (android) 3.dp else 8.dp)
     val studioLight = if (LocalMaterialPreferences.current.enabled) rememberCoverLight(coverPath) else null
     Box(modifier = modifier.studioLightSource(studioLight), contentAlignment = Alignment.Center) {
         val current = bitmap
@@ -232,18 +234,18 @@ fun BookCover(
                     },
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(8.dp))
+                         .clip(coverShape)
                         .graphicsLayer { alpha = reveal?.value ?: 1f }
                 )
             }
-            failed -> FallbackCover(title, author, small, suppressText = suppressFallbackText)
+             failed -> FallbackCover(title, author, small, suppressText = suppressFallbackText || (android && small))
             else -> Box(
                 // A shimmering plate, not a spinner: covers land in a cell that was
                 // already drawn its shape, so a grid fades in as one surface instead
                 // of popping in behind individual spinners.
                 modifier = Modifier
                     .fillMaxSize()
-                    .folioShimmer(RoundedCornerShape(8.dp))
+                     .folioShimmer(coverShape)
             )
         }
     }
@@ -268,7 +270,7 @@ fun FallbackCover(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(8.dp))
+             .clip(RoundedCornerShape(if (com.folio.reader.ui.theme.LocalFolioAndroidAppearance.current) 3.dp else 8.dp))
             .folioBinding(binding)
             .padding(horizontal = if (small) 8.dp else 18.dp, vertical = if (small) 6.dp else 14.dp),
         contentAlignment = Alignment.Center

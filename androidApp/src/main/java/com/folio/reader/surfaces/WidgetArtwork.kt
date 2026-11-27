@@ -9,8 +9,8 @@ import kotlin.math.max
 
 /** Bounded, full-update bitmaps: no wallpaper capture, network fetch or launcher blur. */
 internal object WidgetArtwork {
-    /** Launcher-safe painted glass: shared Folio material tokens, with no captured backdrop. */
-    fun glass(accent: Int, surface: Int, widthDp: Int = 280, heightDp: Int = 184,
+    /** Translucent paint that uses material tokens without sampling or blurring wallpaper. */
+    fun paintedPanel(accent: Int, surface: Int, widthDp: Int = 280, heightDp: Int = 184,
         opacity: Float = FOLIO_WIDGET_GLASS, sheen: Float = 1f, effects: Boolean = true): Bitmap {
         val w = widthDp.coerceIn(150, 600) * 2f
         val h = heightDp.coerceIn(96, 400) * 2f
